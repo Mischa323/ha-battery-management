@@ -13,7 +13,7 @@ from __future__ import annotations
 from custom_components.battery_management.const import CONF_UNIT_MAX
 
 ONE = (("093", 50.0),)
-JOINED = dict(units=ONE, unit_phase=("1+3",), target_max=7000, **{CONF_UNIT_MAX: 7000})
+JOINED = dict(units=ONE, unit_phase=("1_3",), target_max=7000, **{CONF_UNIT_MAX: 7000})
 
 
 async def test_a_quiet_house_lets_the_joined_packs_run_at_7_kw(build_system):

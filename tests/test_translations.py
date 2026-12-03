@@ -254,3 +254,13 @@ def test_every_field_on_a_screen_is_named_and_explained(path):
     for step, fields in schema_fields().items():
         assert fields == set(steps[step]["data"]), step
         assert fields == set(steps[step]["data_description"]), step
+
+
+@pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
+def test_selector_options_are_valid_translation_keys(path):
+    """hassfest allows only [a-z0-9-_] in a key, not starting or ending with
+    - or _. "1+3" cost a CI round trip on 3 December."""
+    key = re.compile(r"^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$")
+    for name, selector in load(path).get("selector", {}).items():
+        for option in selector.get("options", {}):
+            assert key.match(option), f"selector.{name}.options.{option}"

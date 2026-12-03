@@ -77,15 +77,18 @@ def parse_legs(value) -> int | tuple[int, ...] | None:
     """A typed-in placement: one leg as its number, several as a tuple.
 
     3 December: two packs joined into one home in the Anker app are one unit
-    on two legs. So the field takes "1+3" as well as 1, 2 or 3; 0, blank or
-    anything it cannot read means "work it out".
+    on two legs. So the field takes "1_3" (its option) or "1+3" as well as 1,
+    2 or 3; 0, blank or anything it cannot read means "work it out".
     """
     if value is None or value == "":
         return None
     if isinstance(value, (list, tuple, set)):
         parts = list(value)
     elif isinstance(value, str):
-        parts = [x for x in value.replace("L", "").replace(",", "+").split("+") if x.strip()]
+        text = value.replace("L", "")
+        for separator in (",", "_", " "):
+            text = text.replace(separator, "+")
+        parts = [x for x in text.split("+") if x.strip()]
     else:
         parts = [value]
     legs = set()

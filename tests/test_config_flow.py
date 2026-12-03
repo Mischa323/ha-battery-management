@@ -341,7 +341,7 @@ async def test_options_units_take_a_unit_on_two_legs(hass: HomeAssistant):
         result["flow_id"], {"next_step_id": "units"}
     )
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], unit_input(1, **{CONF_UNIT_PHASE: "1+3"})
+        result["flow_id"], unit_input(1, **{CONF_UNIT_PHASE: "1_3"})
     )
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
@@ -350,7 +350,7 @@ async def test_options_units_take_a_unit_on_two_legs(hass: HomeAssistant):
     await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.data[CONF_UNITS][0][CONF_UNIT_PHASE] == "1+3"
+    assert entry.data[CONF_UNITS][0][CONF_UNIT_PHASE] == "1_3"
 
 
 async def test_a_phase_stored_as_a_number_is_shown_as_its_choice(hass: HomeAssistant):

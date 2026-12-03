@@ -148,14 +148,16 @@ def _amount(minimum, maximum, unit: str, step: float = 1):
     )
 
 
-#: what the phase field offers: measure it, one leg, or the legs a unit spans
-PHASE_CHOICES = ("0", "1", "2", "3", "1+2", "1+3", "2+3", "1+2+3")
+#: what the phase field offers: measure it, one leg, or the legs a unit spans.
+#: Underscores, not "+": an option is a translation key, and hassfest allows
+#: only [a-z0-9-_] in those. The labels say "1 + 3".
+PHASE_CHOICES = ("0", "1", "2", "3", "1_2", "1_3", "2_3", "1_2_3")
 
 
 def _phase_choice(value) -> str:
     """A stored placement as the field's option - 1 and "1" alike, 0 as "0"."""
     legs = legs_of(parse_legs(value))
-    return "+".join(str(leg) for leg in legs) if legs else "0"
+    return "_".join(str(leg) for leg in legs) if legs else "0"
 
 
 def _unit_schema() -> vol.Schema:

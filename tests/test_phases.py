@@ -213,6 +213,8 @@ def test_a_two_leg_unit_on_a_leg_without_a_reading_is_unplaced():
 
 def test_what_the_field_takes():
     assert parse_legs("1+3") == (1, 3)
+    assert parse_legs("1_3") == (1, 3)
+    assert parse_legs("1_2_3") == (1, 2, 3)
     assert parse_legs("L3+L1") == (1, 3)
     assert parse_legs([3, 1]) == (1, 3)
     assert parse_legs("2") == 2
