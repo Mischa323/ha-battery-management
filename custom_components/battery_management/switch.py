@@ -23,6 +23,7 @@ async def async_setup_entry(
             DryRunSwitch(coordinator, entry),
             SinglePackSwitch(coordinator, entry),
             FeedBigLoadsSwitch(coordinator, entry),
+            AiAdviceSwitch(coordinator, entry),
         ]
     )
 
@@ -183,3 +184,32 @@ class FeedBigLoadsSwitch(_BaseSwitch):
 
     async def async_turn_off(self, **kwargs) -> None:
         await self.coordinator.async_set_feed_big_loads(False)
+
+
+class AiAdviceSwitch(_BaseSwitch):
+    """Whether advice from outside is applied, or only shown (3 December).
+
+    Off - the default - an advice set through `set_advice` is kept, shown on
+    the AI advice sensor and written to the trace, and the algorithm works
+    with the owner's own settings: shadow, to see what a model would do
+    before letting it. On, the algorithm works with the advised values until
+    they expire.
+    """
+
+    _attr_translation_key = "ai_advice"
+    _attr_icon = "mdi:robot-outline"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator, entry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_ai_advice"
+
+    @property
+    def is_on(self) -> bool:
+        return self.coordinator.ai_advice_live
+
+    async def async_turn_on(self, **kwargs) -> None:
+        await self.coordinator.async_set_ai_advice_live(True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        await self.coordinator.async_set_ai_advice_live(False)

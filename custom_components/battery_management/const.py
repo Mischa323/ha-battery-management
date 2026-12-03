@@ -722,3 +722,18 @@ ALERT_OFFLINE_S = 600
 ALERT_NO_GRID_S = 300
 #: what the peak may go short of before it is worth a message, in kWh
 ALERT_SHORT_KWH = 1.0
+
+
+# -- advice from outside, e.g. a local language model (3 December) -----------
+#: The knobs an advice may turn, with the bounds it may turn them within. The
+#: owner's own values stay as they are; an advice lies over them until it
+#: expires, and only while "AI-advies toepassen" is on - otherwise it is shadow.
+ADVICE_KNOBS: dict[str, tuple[float, float]] = {
+    "price_margin": (0.0, 0.10),     # EUR/kWh a purchase must clear
+    "trade_margin": (0.0, 0.20),     # EUR/kWh a sale must earn
+    "sell_floor": (20.0, 100.0),     # % selling may empty the packs to
+    "minimum_charge": (0.0, 80.0),   # % kept for the peak ("minimaal laden")
+    "day_goal": (0.0, 60.0),         # kWh into the packs today
+}
+#: an advice lasts until midnight unless it says otherwise, and never longer
+ADVICE_MAX_HOURS = 24

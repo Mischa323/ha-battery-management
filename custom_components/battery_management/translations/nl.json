@@ -431,6 +431,14 @@
           "would_sell": "Zou verkopen (schaduw)",
           "waiting": "Wacht op een piek die loont"
         }
+      },
+      "ai_advice": {
+        "name": "AI-advies",
+        "state": {
+          "none": "Geen",
+          "shadow": "Schaduw (getoond, niet toegepast)",
+          "live": "Toegepast"
+        }
       }
     },
     "select": {
@@ -469,6 +477,9 @@
       },
       "feed_big_loads": {
         "name": "Accu's voeden grote verbruikers"
+      },
+      "ai_advice": {
+        "name": "AI-advies toepassen"
       }
     },
     "number": {

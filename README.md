@@ -1808,6 +1808,38 @@ back to normal grid-zero regulation rather than freezing the packs on the last
 instruction — they have no watchdog of their own. Home Assistant raises a repair
 issue explaining what is missing, and clears it once a plan arrives.
 
+## Advice from a local language model
+
+A language model running on your own hardware (Ollama, through Home
+Assistant's Ollama integration and its AI Task) may help on dear days. It
+reads what the algorithm knows and knows things the algorithm does not:
+guests, a cold snap, a car to charge. It cannot steer the packs. It may turn
+five knobs, within bounds, until a time no more than a day away. Every
+decision every 15 seconds is still the algorithm's; only its inputs move.
+
+| Knob (`set_advice` field) | Bounds | What it is |
+| --- | --- | --- |
+| `price_margin` | 0 – 0.10 EUR/kWh | what a purchase must clear |
+| `trade_margin` | 0 – 0.20 EUR/kWh | what a sale must earn |
+| `sell_floor` | 20 – 100 % | how far selling may empty the packs |
+| `minimum_charge` | 0 – 80 % | what is kept for the peak (*Minimum charge*) |
+| `day_goal` | 0 – 60 kWh | the day goal |
+
+- **Your own values stay.** The sliders keep showing what you set. An advice
+  lies over them, and is saved apart from them.
+- **Shadow first.** The **AI advice applied** switch is off by default. Then an
+  advice is only shown on the **AI advice** sensor (`shadow`) and written to
+  the trace's `advice` column. Switched on, the algorithm works with it
+  (`live`).
+- **It ends.** At midnight unless it says otherwise, never more than 24 hours
+  on. A new advice replaces the last; `clear_advice` drops it.
+- **Out of bounds is refused, not clamped.** A model asking for a sell floor of
+  5 % has misunderstood something, and quietly making it 20 % would hide that.
+- **`get_context`** hands the model conclusions rather than rows. That covers
+  the hours ahead with their price and what the plan does in them, when the
+  packs run dry, today's goal, and the knobs with their own and effective
+  values and bounds. A small model reads well and adds up badly.
+
 ## Services
 
 | Service | What it does |
@@ -1815,6 +1847,9 @@ issue explaining what is missing, and clears it once a plan arrives.
 | `battery_management.set_setpoint` | Force the integrator's setpoint (+ discharge, − charge). The next tick clamps it to what the packs can deliver and regulation carries on. |
 | `battery_management.start_fast_charge` | Charge every unit at full power to its limit, then switch off by itself. |
 | `battery_management.stop_fast_charge` | End fast charging. |
+| `battery_management.get_context` | What a language model needs to advise on, as a response (see *Advice from a local language model*). |
+| `battery_management.set_advice` | Lay an advice over up to five knobs, within bounds, until it expires. Responds with the advice as it stands. |
+| `battery_management.clear_advice` | Drop the advice; your own settings hold again. |
 
 Each takes an optional `config_entry_id`; leave it out to act on every
 coordinator.

@@ -48,9 +48,30 @@ def _install_homeassistant_stub() -> None:
         def __init__(self, data: dict | None = None) -> None:
             self.data = data or {}
 
+    import enum
+
+    class SupportsResponse(enum.StrEnum):
+        """Whether a service hands something back - the AI services do."""
+
+        NONE = "none"
+        OPTIONAL = "optional"
+        ONLY = "only"
+
     core.HomeAssistant = HomeAssistant
     core.callback = callback
     core.ServiceCall = ServiceCall
+    core.SupportsResponse = SupportsResponse
+
+    exceptions = types.ModuleType("homeassistant.exceptions")
+
+    class HomeAssistantError(Exception):
+        """Stand-in for Home Assistant's base error."""
+
+    class ServiceValidationError(HomeAssistantError):
+        """Stand-in: a service call the user (or a model) got wrong."""
+
+    exceptions.HomeAssistantError = HomeAssistantError
+    exceptions.ServiceValidationError = ServiceValidationError
 
     # importing the integration package runs its __init__, which needs these
     config_entries = types.ModuleType("homeassistant.config_entries")
@@ -132,6 +153,7 @@ def _install_homeassistant_stub() -> None:
 
     config_validation = types.ModuleType("homeassistant.helpers.config_validation")
     config_validation.string = str
+    config_validation.datetime = lambda value: value
 
     # The card is served by a view of our own, so that the cache headers are
     # ours to set rather than guessed. Both of these are HA-only imports, done
@@ -158,6 +180,8 @@ def _install_homeassistant_stub() -> None:
     # the real one converts to the configured zone; the stub has none,
     # so tests that care about a day boundary pin the clock themselves
     dt.as_local = lambda value: value
+    # the real one reads a naive time as the configured zone; the stub has UTC
+    dt.as_utc = lambda value: value if value.tzinfo else value.replace(tzinfo=timezone.utc)
     # the real one takes a date or a datetime and returns local midnight of
     # that day, timezone-aware. The stub has no configured zone, so UTC
     # midnight is the honest answer here - tests that care pin the clock.
@@ -186,6 +210,7 @@ def _install_homeassistant_stub() -> None:
         {
             "homeassistant": ha,
             "homeassistant.core": core,
+            "homeassistant.exceptions": exceptions,
             "homeassistant.components": components,
             "homeassistant.components.http": http,
             "homeassistant.config_entries": config_entries,
