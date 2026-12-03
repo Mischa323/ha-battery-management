@@ -46,7 +46,7 @@
           "soc_sensor": "SoC-sensor (%)",
           "charge_limit_number": "Laadlimiet (%, optioneel)",
           "discharge_limit_number": "Ontlaadlimiet (%, optioneel)",
-          "unit_phase": "Fase (0 = zelf meten)",
+          "unit_phase": "Fase",
           "power_sensor": "Vermogenssensor (optioneel)",
           "charge_power_sensor": "Laadvermogen-sensor (optioneel)"
         },
@@ -58,7 +58,7 @@
           "soc_sensor": "Bepaalt de verdeling tussen packs en elke SoC-grens. Een pack waarvan de SoC niet leesbaar is wordt volledig overgeslagen.",
           "charge_limit_number": "De eigen bovengrens van de pack, in procenten. Leeglaten betekent 100 %. Wijs hier nooit een watt-entiteit aan.",
           "discharge_limit_number": "De eigen ondergrens van de pack. Leeglaten betekent 5 %. Dit is het hardware-vangnet waar de coordinator boven blijft.",
-          "unit_phase": "Op welke fase deze accu zit: 1, 2 of 3. Laat op 0 staan en het wordt gemeten. Wat je hier invult wint van elke meting - wie de meterkast heeft bekeken weet het beter dan een proefmeting.",
+          "unit_phase": "Op welke fase deze accu zit: 1, 2 of 3. Laat op 0 staan en het wordt gemeten. Een unit die over meerdere fases verdeeld zit - bijvoorbeeld twee packs die in de Anker-app aan één home zijn toegevoegd - krijgt ze allemaal, zoals 1+3: hij rekent dan een gelijk deel van zijn vermogen op elke fase en bewaakt ze allebei. Wat je hier kiest wint van elke meting - wie de meterkast heeft bekeken weet het beter dan een proefmeting.",
           "power_sensor": "De eigen vermogensmeting van de accu. Wordt nooit gebruikt om te sturen - hij loopt 10-30 s achter - maar hiermee laat het logboek zien wat de accu werkelijk deed naast wat hij opgedragen kreeg.",
           "charge_power_sensor": "Het eigen laadvermogen van deze accu, in watt. Optioneel en nooit voor de regeling gebruikt - hiermee telt de integratie hoeveel energie erin ging en hoeveel daarvan gekocht is in plaats van uit de zon. Geen sensor, geen energiecijfers; er wordt niets geraden."
         }
@@ -232,7 +232,7 @@
           "soc_sensor": "SoC-sensor (%)",
           "charge_limit_number": "Laadlimiet (%, optioneel)",
           "discharge_limit_number": "Ontlaadlimiet (%, optioneel)",
-          "unit_phase": "Fase (0 = zelf meten)",
+          "unit_phase": "Fase",
           "power_sensor": "Vermogenssensor (optioneel)"
         },
         "data_description": {
@@ -243,7 +243,7 @@
           "soc_sensor": "Bepaalt de verdeling tussen packs en elke SoC-grens. Een pack waarvan de SoC niet leesbaar is wordt volledig overgeslagen.",
           "charge_limit_number": "De eigen bovengrens van de pack, in procenten. Leeglaten betekent 100 %. Wijs hier nooit een watt-entiteit aan.",
           "discharge_limit_number": "De eigen ondergrens van de pack. Leeglaten betekent 5 %. Dit is het hardware-vangnet waar de coordinator boven blijft.",
-          "unit_phase": "Op welke fase deze accu zit: 1, 2 of 3. Laat op 0 staan en het wordt gemeten. Wat je hier invult wint van elke meting - wie de meterkast heeft bekeken weet het beter dan een proefmeting.",
+          "unit_phase": "Op welke fase deze accu zit: 1, 2 of 3. Laat op 0 staan en het wordt gemeten. Een unit die over meerdere fases verdeeld zit - bijvoorbeeld twee packs die in de Anker-app aan één home zijn toegevoegd - krijgt ze allemaal, zoals 1+3: hij rekent dan een gelijk deel van zijn vermogen op elke fase en bewaakt ze allebei. Wat je hier kiest wint van elke meting - wie de meterkast heeft bekeken weet het beter dan een proefmeting.",
           "power_sensor": "De eigen vermogensmeting van de accu. Wordt nooit gebruikt om te sturen - hij loopt 10-30 s achter - maar hiermee laat het logboek zien wat de accu werkelijk deed naast wat hij opgedragen kreeg."
         }
       },
@@ -527,6 +527,18 @@
         "market": "Marktprijs",
         "market_vat": "Marktprijs inclusief btw",
         "fixed": "Vast bedrag per kWh"
+      }
+    },
+    "unit_phase": {
+      "options": {
+        "0": "0 - zelf meten",
+        "1": "1",
+        "2": "2",
+        "3": "3",
+        "1_2": "1 + 2",
+        "1_3": "1 + 3",
+        "2_3": "2 + 3",
+        "1_2_3": "1 + 2 + 3"
       }
     }
   }

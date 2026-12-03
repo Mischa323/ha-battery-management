@@ -32,7 +32,10 @@ from homeassistant.util import dt as dt_util
 from .phases import (
     attribute_phase,
     effective_limit_w,
+    leg_text,
+    legs_of,
     other_load,
+    parse_legs,
     room,
     unit_ceilings,
 )
@@ -607,8 +610,10 @@ class BatteryCoordinator:
         )
         # Typed in per unit, and it wins over anything we work out ourselves:
         # somebody who has read the meter cupboard knows better than a probe.
-        self._phase_manual: dict[str, int | None] = {
-            u[CONF_UNIT_NAME]: (int(u.get(CONF_UNIT_PHASE) or 0) or None)
+        # One leg, or several for a unit that spans them ("1+3": two packs
+        # joined into one home, 3 December).
+        self._phase_manual: dict[str, int | tuple[int, ...] | None] = {
+            u[CONF_UNIT_NAME]: parse_legs(u.get(CONF_UNIT_PHASE))
             for u in data[CONF_UNITS]
         }
 
@@ -1074,8 +1079,14 @@ class BatteryCoordinator:
             self._refresh_phase_detection_state()
             return
         for name, phase in (stored or {}).get("unit_phase", {}).items():
-            if name in self.unit_phase and phase and self._phase_manual.get(name) is None:
-                self.unit_phase[name] = int(phase)
+            # only a measured leg is restored, and a probe finds one leg
+            if (
+                name in self.unit_phase
+                and isinstance(phase, int)
+                and phase
+                and self._phase_manual.get(name) is None
+            ):
+                self.unit_phase[name] = phase
         self.phase_detected_at = (stored or {}).get("phase_detected_at")
         self._refresh_phase_detection_state()
 
@@ -4764,7 +4775,7 @@ class BatteryCoordinator:
                         "select_offers": self._mode_options(cfg.mode_select),
                     },
                     "recovering": self.recovering[cfg.name],
-                    "phase": self.unit_phase.get(cfg.name),
+                    "phase": self._phase_shown(self.unit_phase.get(cfg.name)),
                     "phase_source": self.phase_source(cfg.name),
                     "status": {
                         "online": self.unit_status[cfg.name].online,
@@ -4927,7 +4938,7 @@ class BatteryCoordinator:
                         if name in cfg_by_name_all
                         else None
                     ),
-                    "phase": self.unit_phase.get(name),
+                    "phase": self._phase_shown(self.unit_phase.get(name)),
                     "recovering": self.recovering.get(name),
                 }
                 for name in online
@@ -6244,9 +6255,10 @@ class BatteryCoordinator:
         """Our own last commanded watts, gathered per leg (+ discharge)."""
         totals: dict[int, float] = {}
         for name, status in self.unit_status.items():
-            phase = self.unit_phase.get(name)
-            if phase is not None:
-                totals[phase] = totals.get(phase, 0.0) + status.target
+            legs = legs_of(self.unit_phase.get(name))
+            # a unit on several legs puts an equal part on each
+            for phase in legs:
+                totals[phase] = totals.get(phase, 0.0) + status.target / len(legs)
         return totals
 
     def phase_report(self) -> dict:
@@ -6274,7 +6286,7 @@ class BatteryCoordinator:
                     "discharge_room_w": round(discharge_room[phase]),
                     "charge_room_w": round(charge_room[phase]),
                     "units": [
-                        n for n, p in self.unit_phase.items() if p == phase
+                        n for n, p in self.unit_phase.items() if phase in legs_of(p)
                     ],
                 }
                 for phase, watts in measured.items()
@@ -6288,7 +6300,7 @@ class BatteryCoordinator:
             ),
             "usable_amps": round(self._phase_amps * (1 - self._phase_margin / 100), 1),
             "detection": self.phase_detection,
-            "unit_phase": dict(self.unit_phase),
+            "unit_phase": {n: self._phase_shown(p) for n, p in self.unit_phase.items()},
             "detected_at": self.phase_detected_at,
             "probes": self.phase_probe_detail,
             "attempts": dict(self.phase_attempts),
@@ -6333,6 +6345,11 @@ class BatteryCoordinator:
             return caps
         ceilings = self._phase_ceilings(list(caps), caps, charging)
         return {n: min(caps[n], ceilings.get(n, caps[n])) for n in caps}
+
+    @staticmethod
+    def _phase_shown(placement):
+        """A leg as its number, several as "1+3" - what traces and sensors show."""
+        return placement if not isinstance(placement, tuple) else leg_text(placement)
 
     def phase_source(self, name: str) -> str:
         """How this unit's leg came to be believed - typed in, or measured."""

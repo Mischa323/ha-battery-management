@@ -8,7 +8,10 @@ from __future__ import annotations
 from custom_components.battery_management.phases import (
     attribute_phase,
     effective_limit_w,
+    leg_text,
+    legs_of,
     other_load,
+    parse_legs,
     room,
     unit_ceilings,
 )
@@ -178,3 +181,50 @@ def test_no_readings_at_all_is_not_a_crash():
     phase, detail = attribute_phase({}, {}, 3000.0, charging=True)
     assert phase is None
     assert detail["reason"] == "no_readings"
+
+
+# -- a unit on several legs (3 December) -----------------------------------------
+
+
+def test_a_unit_on_two_legs_gets_twice_its_tightest_legs_room():
+    """Two packs joined into one home: half its power on each leg, so the
+    tighter leg decides, twice over."""
+    ceilings = unit_ceilings(["ab"], {"ab": (1, 3)}, {1: 700.0, 2: 5000.0, 3: 4000.0}, {"ab": 7000.0})
+    assert ceilings == {"ab": 1400.0}
+
+
+def test_a_quiet_house_lets_a_two_leg_unit_run_at_its_rating():
+    ceilings = unit_ceilings(["ab"], {"ab": (1, 3)}, {1: 4975.0, 2: 4975.0, 3: 4975.0}, {"ab": 7000.0})
+    assert ceilings == {"ab": 7000.0}
+
+
+def test_a_two_leg_unit_shares_a_leg_with_a_single_one():
+    ceilings = unit_ceilings(
+        ["ab", "c"], {"ab": (1, 3), "c": 3}, {1: 5000.0, 2: 5000.0, 3: 2000.0},
+        {"ab": 7000.0, "c": 3500.0},
+    )
+    assert ceilings == {"ab": 2000.0, "c": 1000.0}
+
+
+def test_a_two_leg_unit_on_a_leg_without_a_reading_is_unplaced():
+    ceilings = unit_ceilings(["ab"], {"ab": (1, 3)}, {1: 4000.0, 2: 900.0}, {"ab": 7000.0})
+    assert ceilings == {"ab": 900.0}
+
+
+def test_what_the_field_takes():
+    assert parse_legs("1+3") == (1, 3)
+    assert parse_legs("1_3") == (1, 3)
+    assert parse_legs("1_2_3") == (1, 2, 3)
+    assert parse_legs("L3+L1") == (1, 3)
+    assert parse_legs([3, 1]) == (1, 3)
+    assert parse_legs("2") == 2
+    assert parse_legs(2) == 2
+    assert parse_legs(0) is None
+    assert parse_legs("0") is None
+    assert parse_legs("") is None
+    assert parse_legs(None) is None
+    assert parse_legs("x") is None
+    assert legs_of((1, 3)) == (1, 3)
+    assert legs_of(2) == (2,)
+    assert legs_of(None) == ()
+    assert leg_text((1, 3)) == "1+3"

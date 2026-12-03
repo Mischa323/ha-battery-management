@@ -32,6 +32,7 @@ from custom_components.battery_management.const import (  # noqa: E402
     CONF_UNIT_COUNT,
     CONF_UNIT_MAX,
     CONF_UNIT_NAME,
+    CONF_UNIT_PHASE,
     CONF_PHASE_DETECT,
     CONF_SHADOW_SIMULATE,
     CONF_SOLAR_FORECAST_SENSORS,
@@ -329,6 +330,42 @@ async def test_options_units_can_repair_a_wrong_entity(hass: HomeAssistant):
     assert entry.data[CONF_UNITS][1][CONF_CHARGE_LIMIT] == (
         "number.sim_02_charging_limit"
     )
+
+
+async def test_options_units_take_a_unit_on_two_legs(hass: HomeAssistant):
+    """3 December: two packs joined into one home sit on legs 1 and 3."""
+    entry = await _create_entry(hass, unit_count=1)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "units"}
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], unit_input(1, **{CONF_UNIT_PHASE: "1_3"})
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_MODE_CONTROL: "third_party_control", CONF_MODE_SAFE: "self_consumption"},
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.data[CONF_UNITS][0][CONF_UNIT_PHASE] == "1_3"
+
+
+async def test_a_phase_stored_as_a_number_is_shown_as_its_choice(hass: HomeAssistant):
+    """Entries from before several legs were possible hold a bare 1."""
+    entry = await _create_entry(hass, unit_count=1)
+    units = [dict(entry.data[CONF_UNITS][0], **{CONF_UNIT_PHASE: 1})]
+    hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_UNITS: units})
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "units"}
+    )
+
+    field = next(k for k in result["data_schema"].schema if k == CONF_UNIT_PHASE)
+    assert field.description["suggested_value"] == "1"
 
 
 async def test_options_units_rejects_a_bad_repair(hass: HomeAssistant):
