@@ -9,10 +9,12 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import ADVICE_KNOBS, DOMAIN
 from .coordinator import BatteryCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -29,6 +31,9 @@ PLATFORMS: list[Platform] = [
 SERVICE_SET_SETPOINT = "set_setpoint"
 SERVICE_START_FAST_CHARGE = "start_fast_charge"
 SERVICE_STOP_FAST_CHARGE = "stop_fast_charge"
+SERVICE_GET_CONTEXT = "get_context"
+SERVICE_SET_ADVICE = "set_advice"
+SERVICE_CLEAR_ADVICE = "clear_advice"
 
 ATTR_CONFIG_ENTRY_ID = "config_entry_id"
 ATTR_SETPOINT = "setpoint"
@@ -38,6 +43,23 @@ _SERVICES_KEY = f"{DOMAIN}_services_registered"
 _TARGET_SCHEMA = vol.Schema({vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string})
 _SET_SETPOINT_SCHEMA = _TARGET_SCHEMA.extend(
     {vol.Required(ATTR_SETPOINT): vol.Coerce(float)}
+)
+# Advice from a language model (3 December): the bounds are in the schema, so
+# a value outside them is refused before it reaches the coordinator.
+_SET_ADVICE_SCHEMA = _TARGET_SCHEMA.extend(
+    {
+        # empty means "leave this knob": a blueprint passes all five, with
+        # nothing for the ones the model did not turn
+        **{
+            vol.Optional(knob): vol.Any(
+                None, vol.All(vol.Coerce(float), vol.Range(min=low, max=high))
+            )
+            for knob, (low, high) in ADVICE_KNOBS.items()
+        },
+        vol.Optional("until"): cv.datetime,
+        vol.Required("reason"): cv.string,
+        vol.Optional("source", default="ai"): cv.string,
+    }
 )
 
 CARD_FILENAME = "battery-management-card.js"
@@ -476,6 +498,43 @@ def _async_register_services(hass: HomeAssistant) -> None:
         for coordinator in _targets(hass, call):
             await coordinator.async_set_fast_charge(False)
 
+    def _one_or_all(results: dict) -> dict:
+        """One coordinator's answer as itself; several, by entry."""
+        if len(results) == 1:
+            return next(iter(results.values()))
+        return {"entries": results}
+
+    async def _get_context(call: ServiceCall) -> dict:
+        return _one_or_all(
+            {c.entry.entry_id: c.ai_context() for c in _targets(hass, call)}
+        )
+
+    async def _set_advice(call: ServiceCall) -> dict | None:
+        values = {
+            knob: call.data[knob]
+            for knob in ADVICE_KNOBS
+            if call.data.get(knob) is not None
+        }
+        until = call.data.get("until")
+        if until is not None and until.tzinfo is None:
+            until = dt_util.as_utc(until)    # a bare time is local time
+        results = {}
+        for coordinator in _targets(hass, call):
+            try:
+                results[coordinator.entry.entry_id] = await coordinator.async_set_advice(
+                    values,
+                    reason=call.data["reason"],
+                    until=until,
+                    source=call.data.get("source", "ai"),
+                )
+            except ValueError as err:
+                raise ServiceValidationError(str(err)) from err
+        return _one_or_all(results) if call.return_response else None
+
+    async def _clear_advice(call: ServiceCall) -> None:
+        for coordinator in _targets(hass, call):
+            await coordinator.async_clear_advice()
+
     hass.services.async_register(
         DOMAIN, SERVICE_SET_SETPOINT, _set_setpoint, schema=_SET_SETPOINT_SCHEMA
     )
@@ -484,6 +543,23 @@ def _async_register_services(hass: HomeAssistant) -> None:
     )
     hass.services.async_register(
         DOMAIN, SERVICE_STOP_FAST_CHARGE, _stop_fast_charge, schema=_TARGET_SCHEMA
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_GET_CONTEXT,
+        _get_context,
+        schema=_TARGET_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET_ADVICE,
+        _set_advice,
+        schema=_SET_ADVICE_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_CLEAR_ADVICE, _clear_advice, schema=_TARGET_SCHEMA
     )
     hass.data[_SERVICES_KEY] = True
 
