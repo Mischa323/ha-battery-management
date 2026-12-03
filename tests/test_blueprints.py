@@ -60,7 +60,41 @@ CASES = {
         "mode_during": "pause",
         "mode_outside": "grid_zero",
     },
+    "ai_advice.yaml": {
+        "ai_task_entity": "ai_task.ollama",
+        "extra_entities": ["weather.home"],
+        "household_note": "Warmtepomp, twee volwassenen.",
+    },
+    "ai_airco_steward.yaml": {
+        "ai_task_entity": "ai_task.ollama",
+        "climate_entities": ["climate.woonkamer", "climate.slaapkamer"],
+        "persons": ["person.mischa"],
+        "price_sensor": "sensor.battery_management_current_price",
+        "threshold": 0.5,
+        "min_temperature": 16,
+        "max_temperature": 28,
+        "notify_action": "notify.mobile_app_phone",
+    },
 }
+
+#: what each blueprint's run mode is meant to be; single unless it waits on a
+#: question while a restore may come in
+MODES = {"ai_airco_steward.yaml": "parallel"}
+
+
+def _calls(actions) -> set[str]:
+    """Every service an action list calls, choose and its branches included."""
+    found: set[str] = set()
+    for action in actions or []:
+        if not isinstance(action, dict):
+            continue
+        name = action.get("action") or action.get("service")
+        if isinstance(name, str):
+            found.add(name)
+        for branch in action.get("choose") or []:
+            found |= _calls(branch.get("sequence"))
+        found |= _calls(action.get("sequence"))
+    return found
 
 
 def load(name: str) -> Blueprint:
@@ -100,13 +134,16 @@ def test_blueprint_substitutes_into_a_valid_automation(name):
     inputs.validate()
     config = inputs.async_substitute()
 
-    assert config["mode"] == "single"
+    assert config["mode"] == MODES.get(name, "single")
     triggers = config.get("triggers") or config.get("trigger")
     actions = config.get("actions") or config.get("action")
     assert triggers and actions
     # each blueprint must actually act on the integration it is written for
     targets = {a.get("target", {}).get("entity_id") for a in actions}
-    assert targets & {MODE_ENTITY, CASES[name].get("fast_charge_switch")}
+    services = _calls(actions)
+    assert targets & {MODE_ENTITY, CASES[name].get("fast_charge_switch")} or any(
+        s.startswith("battery_management.") for s in services
+    )
 
 
 @pytest.mark.parametrize("name", sorted(CASES))

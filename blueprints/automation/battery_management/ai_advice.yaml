@@ -1,0 +1,206 @@
+blueprint:
+  name: Battery Management - AI adviser (local model)
+  description: >
+    Every hour, and once tomorrow's prices are in, ask a local language model
+    (Ollama through Home Assistant's AI Task) whether today calls for turning
+    one of five knobs: what a purchase must clear, what a sale must earn, how
+    far selling may go, the minimum kept for the peak, and the day goal.
+
+
+    The model reads what the integration has worked out (get_context) and any
+    extra entities you add - a weather forecast, a calendar, the car. It
+    answers in a fixed shape, and the advice goes to set_advice, which refuses
+    anything outside the bounds and lets it expire.
+
+
+    The integration only applies the advice while its "AI advice applied"
+    switch is on. Until then it is shadow: shown on the AI advice sensor and
+    in the trace, so you can see what the model would do first.
+  domain: automation
+  source_url: https://github.com/Mischa323/ha-battery-management/blob/master/blueprints/automation/battery_management/ai_advice.yaml
+  input:
+    ai_task_entity:
+      name: AI Task entity
+      description: The AI Task entity of your Ollama integration.
+      selector:
+        entity:
+          filter:
+            domain: ai_task
+    extra_entities:
+      name: Extra information
+      description: >-
+        Entities whose state the model may take into account: a weather
+        forecast, a calendar, guests, a car to charge. Optional.
+      default: []
+      selector:
+        entity:
+          multiple: true
+    household_note:
+      name: About the house
+      description: Anything the model should always know, in a sentence or two.
+      default: ""
+      selector:
+        text:
+          multiline: true
+
+mode: single
+max_exceeded: silent
+
+variables:
+  extra_entities: !input extra_entities
+  household_note: !input household_note
+
+triggers:
+  - trigger: time_pattern
+    minutes: "5"
+  # tomorrow's prices reach Home Assistant around 13:15
+  - trigger: time
+    at: "13:35:00"
+
+actions:
+  - action: battery_management.get_context
+    response_variable: context
+  - action: ai_task.generate_data
+    continue_on_error: true
+    response_variable: answer
+    data:
+      entity_id: !input ai_task_entity
+      task_name: battery management advice
+      instructions: >-
+        Je bent de energie-adviseur van een thuisbatterij met een dynamisch
+        stroomcontract. Een algoritme stuurt de accu zelf, elke 15 seconden.
+        Jij mag alleen voor de komende uren (maximaal 24) een paar
+        instellingen bijstellen, en alleen als daar een duidelijke reden voor
+        is. Bij twijfel geef je geen advies: advise = false.
+
+
+        Wat je mag bijstellen (laat leeg wat niet hoeft te veranderen):
+
+        - minimum_charge (0-80 %): wat de accu vasthoudt voor de piek. Hoger
+        als er een uitzonderlijk dure piek komt die de accu anders niet haalt.
+
+        - sell_floor (20-100 %): tot hoe ver verkopen aan het net mag. Hoger
+        (100 = niet verkopen) als het huis de stroom later zelf duurder nodig
+        heeft.
+
+        - trade_margin (0-0.20 EUR/kWh): minimale winst per verkochte kWh.
+        Hoger om alleen in de duurste kwartieren te verkopen.
+
+        - price_margin (0-0.10 EUR/kWh): hoeveel goedkoper inkopen moet zijn
+        dan de dure uren. Lager om op een dure dag ruimer in te kopen.
+
+        - day_goal (0-60 kWh): hoeveel de accu vandaag laadt.
+
+
+        Regels:
+
+        1. Reken niet zelf met prijzen. Gebruik de conclusies uit de context:
+        per uur de prijs, de rol (cheap, normal, dear) en wat het plan doet
+        (buy, sell, hold), wanneer de accu leeg is (empty_at) en hoeveel er
+        dan tekort is (short_kwh).
+
+        2. Alleen advies bij een duidelijke reden: een uitzonderlijk dure piek,
+        een tekort in de piek, of iets bijzonders uit de extra informatie.
+
+        3. Blijf binnen knobs.bounds. knobs.own zijn de eigen instellingen van
+        de eigenaar; wijk daar alleen van af als het echt helpt.
+
+        4. hours: hoe lang het advies geldt (1-24), tot na de piek waar het om
+        gaat.
+
+        5. reason: een korte Nederlandse zin die zegt waarom.
+
+
+        Over het huis: {{ household_note if household_note else 'niets bijzonders' }}
+
+
+        Context van de accu:
+        {{ context | tojson }}
+
+
+        Extra informatie:
+        {% for entity in extra_entities %}
+        - {{ state_attr(entity, 'friendly_name') or entity }}: {{ states(entity) }}
+        {% else %}
+        - geen
+        {% endfor %}
+      structure:
+        advise:
+          description: Is er vandaag een reden om iets bij te stellen?
+          required: true
+          selector:
+            boolean:
+        reason:
+          description: Een korte Nederlandse zin waarom (of waarom niet).
+          required: true
+          selector:
+            text:
+        hours:
+          description: Hoeveel uur het advies geldt, 1 tot 24.
+          selector:
+            number:
+              min: 1
+              max: 24
+        minimum_charge:
+          description: Minimaal laden in procent (0-80), of leeg.
+          selector:
+            number:
+              min: 0
+              max: 80
+        sell_floor:
+          description: Verkopen tot hoogstens dit percentage (20-100), of leeg.
+          selector:
+            number:
+              min: 20
+              max: 100
+        trade_margin:
+          description: Minimale winst bij verkopen in EUR/kWh (0-0.20), of leeg.
+          selector:
+            number:
+              min: 0
+              max: 0.2
+              step: 0.005
+        price_margin:
+          description: Prijsmarge bij inkopen in EUR/kWh (0-0.10), of leeg.
+          selector:
+            number:
+              min: 0
+              max: 0.1
+              step: 0.005
+        day_goal:
+          description: Dagdoel in kWh (0-60), of leeg.
+          selector:
+            number:
+              min: 0
+              max: 60
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: >-
+              {{ answer is defined and answer.data is defined
+                 and answer.data.advise | default(false) }}
+        sequence:
+          # set_advice refuses anything outside the bounds; the error is
+          # logged and the advice standing before stays as it was
+          - action: battery_management.set_advice
+            continue_on_error: true
+            data:
+              reason: "{{ answer.data.reason | default('AI-advies') }}"
+              source: ai
+              until: >-
+                {% set hours = answer.data.hours | default(12) | int(12) %}
+                {{ (now() + timedelta(hours=[[hours, 1] | max, 24] | min)).isoformat() }}
+              minimum_charge: "{{ answer.data.minimum_charge | default(none) }}"
+              sell_floor: "{{ answer.data.sell_floor | default(none) }}"
+              trade_margin: "{{ answer.data.trade_margin | default(none) }}"
+              price_margin: "{{ answer.data.price_margin | default(none) }}"
+              day_goal: "{{ answer.data.day_goal | default(none) }}"
+      - conditions:
+          - condition: template
+            value_template: >-
+              {{ answer is defined and answer.data is defined
+                 and not (answer.data.advise | default(false))
+                 and context.knobs.source == 'ai' }}
+        sequence:
+          # the newest word is the advice: no reason today, so none standing
+          - action: battery_management.clear_advice

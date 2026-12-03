@@ -426,6 +426,13 @@ Settings → Automations & scenes → Blueprints → Import blueprint:
   Re-syncs after a restart, so a window that began while HA was down still applies.
 - [`mode_between_times.yaml`](blueprints/automation/battery_management/mode_between_times.yaml)
   — one start and end time with optional weekdays; no helper to create.
+- [`ai_advice.yaml`](blueprints/automation/battery_management/ai_advice.yaml)
+  — every hour, ask a local language model whether today calls for turning a
+  knob, and pass its answer to `set_advice` (see *Advice from a local language
+  model*).
+- [`ai_airco_steward.yaml`](blueprints/automation/battery_management/ai_airco_steward.yaml)
+  — when nobody is home and power is dear, the model proposes airconditioners to
+  switch off; your phone asks first, and they come back by themselves.
 - [`be_full_by_time.yaml`](blueprints/automation/battery_management/be_full_by_time.yaml)
   — start a fast charge late enough to be efficient and early enough to finish.
   Needs **Minutes from empty to full** filled in under Configure → Control
@@ -1839,6 +1846,25 @@ decision every 15 seconds is still the algorithm's; only its inputs move.
   the hours ahead with their price and what the plan does in them, when the
   packs run dry, today's goal, and the knobs with their own and effective
   values and bounds. A small model reads well and adds up badly.
+
+**Setting it up.** Add Home Assistant's own **Ollama** integration, pointed at
+the server that runs it. A 14B model fits a 12 GB card, e.g.
+`qwen2.5:14b-instruct`. Ollama's integration provides an **AI Task** entity.
+Then import two blueprints:
+
+- **AI adviser** (`ai_advice.yaml`). Every hour at :05, and at 13:35 once
+  tomorrow's prices are in, it hands the model the context and any extra
+  entities you choose: a weather forecast, a calendar, the car. It asks for an
+  answer in a fixed shape and passes it to `set_advice`. "No reason today"
+  clears an advice the model set before. Leave **AI advice applied** off for a
+  while and watch the AI advice sensor: that is shadow.
+- **AI airco steward** (`ai_airco_steward.yaml`). Every quarter hour, when none
+  of the residents is home and the price is above your threshold, it offers the
+  model the airconditioners that are on. An airco in a room already outside
+  your comfort bounds is not offered. The model proposes which to switch off,
+  and your phone asks **"Airco uitzetten?"** with *Ja* and *Nee*. Only after
+  *Ja* is a snapshot taken and the airco switched off. The snapshot is restored
+  as soon as someone comes home or the price drops under the threshold.
 
 ## Services
 

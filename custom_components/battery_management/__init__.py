@@ -48,8 +48,12 @@ _SET_SETPOINT_SCHEMA = _TARGET_SCHEMA.extend(
 # a value outside them is refused before it reaches the coordinator.
 _SET_ADVICE_SCHEMA = _TARGET_SCHEMA.extend(
     {
+        # empty means "leave this knob": a blueprint passes all five, with
+        # nothing for the ones the model did not turn
         **{
-            vol.Optional(knob): vol.All(vol.Coerce(float), vol.Range(min=low, max=high))
+            vol.Optional(knob): vol.Any(
+                None, vol.All(vol.Coerce(float), vol.Range(min=low, max=high))
+            )
             for knob, (low, high) in ADVICE_KNOBS.items()
         },
         vol.Optional("until"): cv.datetime,
@@ -506,7 +510,11 @@ def _async_register_services(hass: HomeAssistant) -> None:
         )
 
     async def _set_advice(call: ServiceCall) -> dict | None:
-        values = {knob: call.data[knob] for knob in ADVICE_KNOBS if knob in call.data}
+        values = {
+            knob: call.data[knob]
+            for knob in ADVICE_KNOBS
+            if call.data.get(knob) is not None
+        }
         until = call.data.get("until")
         if until is not None and until.tzinfo is None:
             until = dt_util.as_utc(until)    # a bare time is local time

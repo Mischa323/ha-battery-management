@@ -1,0 +1,259 @@
+blueprint:
+  name: Battery Management - AI airco steward (asks first)
+  description: >
+    When nobody is home and power is dear, ask a local language model (Ollama
+    through Home Assistant's AI Task) whether one or more airconditioners are
+    better off. It proposes; you decide. A notification on your phone asks
+    "Uitzetten?" with Ja and Nee, and nothing is switched without your Ja.
+
+
+    What was switched off comes back by itself: a snapshot is taken first, and
+    restored as soon as someone comes home or the price drops under the
+    threshold again. An airco is never offered when the room is already
+    outside the comfort bounds you set.
+
+
+    The prices and the plan come from Battery Management (get_context), so the
+    model can see how long the dear hours last.
+  domain: automation
+  source_url: https://github.com/Mischa323/ha-battery-management/blob/master/blueprints/automation/battery_management/ai_airco_steward.yaml
+  input:
+    ai_task_entity:
+      name: AI Task entity
+      description: The AI Task entity of your Ollama integration.
+      selector:
+        entity:
+          filter:
+            domain: ai_task
+    climate_entities:
+      name: Airconditioners
+      description: The ones the model may propose to switch off. No others.
+      selector:
+        entity:
+          multiple: true
+          filter:
+            domain: climate
+    persons:
+      name: Residents
+      description: Nobody counts as home when none of these is home.
+      selector:
+        entity:
+          multiple: true
+          filter:
+            domain: person
+    price_sensor:
+      name: Current price
+      description: Battery Management's current price sensor (EUR/kWh).
+      selector:
+        entity:
+          filter:
+            domain: sensor
+            integration: battery_management
+    threshold:
+      name: Ask from this price
+      description: >-
+        Below this the model is not even asked, and above it again whatever was
+        switched off is restored once it drops back under.
+      default: 0.5
+      selector:
+        number:
+          min: 0
+          max: 2
+          step: 0.01
+          unit_of_measurement: EUR/kWh
+          mode: box
+    min_temperature:
+      name: Never when colder than
+      description: An airco in a room colder than this is not offered (heating).
+      default: 16
+      selector:
+        number:
+          min: 5
+          max: 25
+          unit_of_measurement: °C
+    max_temperature:
+      name: Never when warmer than
+      description: An airco in a room warmer than this is not offered (cooling).
+      default: 28
+      selector:
+        number:
+          min: 20
+          max: 35
+          unit_of_measurement: °C
+    notify_action:
+      name: Notify action
+      description: The phone to ask, e.g. notify.mobile_app_pixel_8.
+      selector:
+        text:
+
+mode: parallel
+max: 3
+max_exceeded: silent
+
+variables:
+  climate_entities: !input climate_entities
+  persons: !input persons
+  price_sensor: !input price_sensor
+  threshold: !input threshold
+  min_temperature: !input min_temperature
+  max_temperature: !input max_temperature
+  notify_action: !input notify_action
+  snapshot: scene.battery_management_airco_before
+
+triggers:
+  - trigger: time_pattern
+    minutes: "/15"
+    id: ask
+  - trigger: state
+    entity_id: !input persons
+    to: home
+    id: restore
+  - trigger: numeric_state
+    entity_id: !input price_sensor
+    below: !input threshold
+    id: restore
+
+actions:
+  - choose:
+      # someone came home, or the dear hours are over: put back what was off
+      - conditions:
+          - condition: trigger
+            id: restore
+          - condition: template
+            value_template: "{{ states(snapshot) not in ['unknown', 'unavailable'] }}"
+        sequence:
+          - action: scene.turn_on
+            target:
+              entity_id: "{{ snapshot }}"
+          - action: scene.delete
+            target:
+              entity_id: "{{ snapshot }}"
+          - action: "{{ notify_action }}"
+            data:
+              title: Airco terug aan
+              message: De airco's staan weer zoals ze stonden.
+      - conditions:
+          - condition: trigger
+            id: ask
+          # one question at a time, and not while something is already off
+          - condition: template
+            value_template: "{{ states(snapshot) in ['unknown', 'unavailable'] }}"
+          - condition: template
+            value_template: >-
+              {{ persons | select('is_state', 'home') | list | count == 0 }}
+          - condition: template
+            value_template: "{{ states(price_sensor) | float(0) >= threshold | float(0) }}"
+        sequence:
+          - variables:
+              # on, and inside the comfort bounds: the only ones on offer
+              candidates: >-
+                {% set ns = namespace(out=[]) %}
+                {% for entity in climate_entities %}
+                  {% set temperature = state_attr(entity, 'current_temperature') %}
+                  {% if not is_state(entity, 'off') and states(entity) not in ['unknown', 'unavailable']
+                        and (temperature is none
+                             or (temperature | float >= min_temperature | float
+                                 and temperature | float <= max_temperature | float)) %}
+                    {% set ns.out = ns.out + [entity] %}
+                  {% endif %}
+                {% endfor %}
+                {{ ns.out }}
+          - condition: template
+            value_template: "{{ candidates | count > 0 }}"
+          - action: battery_management.get_context
+            response_variable: context
+          - action: ai_task.generate_data
+            continue_on_error: true
+            response_variable: answer
+            data:
+              entity_id: !input ai_task_entity
+              task_name: airco steward
+              instructions: >-
+                Niemand is thuis. De stroom kost nu {{ states(price_sensor) }}
+                EUR/kWh, en dat is duur. Kies welke airco's je voorstelt uit te
+                zetten tot er iemand thuiskomt of de dure uren voorbij zijn. De
+                eigenaar krijgt het voorstel op de telefoon en beslist zelf.
+
+
+                Doe alleen een voorstel als het zinvol is: de dure uren duren
+                nog even, en de kamer blijft binnen een redelijke temperatuur.
+                Bij twijfel: een lege lijst. Reken niet zelf met prijzen;
+                gebruik de rollen per uur uit de context.
+
+
+                Airco's die in aanmerking komen:
+                {% for entity in candidates %}
+                - {{ entity }} ({{ state_attr(entity, 'friendly_name') }}):
+                  modus {{ states(entity) }}, ingesteld op
+                  {{ state_attr(entity, 'temperature') }} °C, binnen
+                  {{ state_attr(entity, 'current_temperature') }} °C
+                {% endfor %}
+
+
+                De uren hierna (prijs, rol):
+                {% for hour in context.hours[:12] %}
+                - {{ hour.day }} {{ hour.hour }}: {{ hour.price }} ({{ hour.role }})
+                {% endfor %}
+              structure:
+                switch_off:
+                  description: De airco's om uit te zetten; leeg = niets doen.
+                  required: true
+                  selector:
+                    select:
+                      multiple: true
+                      options: !input climate_entities
+                reason:
+                  description: Een korte Nederlandse zin waarom.
+                  required: true
+                  selector:
+                    text:
+          - variables:
+              # only what was on offer, whatever the model answered
+              chosen: >-
+                {% set answered = answer.data.switch_off if answer is defined
+                   and answer.data is defined else [] %}
+                {{ answered | select('in', candidates) | list }}
+              confirm: "{{ 'BM_AIRCO_OFF_' ~ context.now | replace(' ', '_') }}"
+              decline: "{{ 'BM_AIRCO_KEEP_' ~ context.now | replace(' ', '_') }}"
+          - condition: template
+            value_template: "{{ chosen | count > 0 }}"
+          - action: "{{ notify_action }}"
+            data:
+              title: Airco uitzetten?
+              message: >-
+                Niemand thuis en {{ states(price_sensor) }} EUR/kWh.
+                Voorstel: {{ chosen | map('state_attr', 'friendly_name') | join(', ') }} uit.
+                {{ answer.data.reason }}
+              data:
+                actions:
+                  - action: "{{ confirm }}"
+                    title: Ja, uitzetten
+                  - action: "{{ decline }}"
+                    title: Nee
+          - wait_for_trigger:
+              - trigger: event
+                event_type: mobile_app_notification_action
+                event_data:
+                  action: "{{ confirm }}"
+              - trigger: event
+                event_type: mobile_app_notification_action
+                event_data:
+                  action: "{{ decline }}"
+            timeout: "00:10:00"
+            continue_on_timeout: false
+          - condition: template
+            value_template: "{{ wait.trigger.event.data.action == confirm }}"
+          - action: scene.create
+            data:
+              scene_id: battery_management_airco_before
+              snapshot_entities: "{{ chosen }}"
+          - action: climate.turn_off
+            target:
+              entity_id: "{{ chosen }}"
+          - action: "{{ notify_action }}"
+            data:
+              title: Airco uit
+              message: >-
+                {{ chosen | map('state_attr', 'friendly_name') | join(', ') }} uit.
+                Ze gaan vanzelf terug aan zodra er iemand thuiskomt of de prijs
+                onder {{ threshold }} EUR/kWh zakt.
