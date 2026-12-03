@@ -120,6 +120,7 @@ from .const import (
 )
 from .const import RESOLUTIONS
 from .discovery import match_unit_entities
+from .phases import legs_of, parse_legs
 from .trading import FEED_IN_BASES
 from .suppliers import SOURCE_ENTITY, SOURCE_NONE, SUPPLIERS
 from .validate import validate_phases, validate_shadow, validate_unit
@@ -147,6 +148,16 @@ def _amount(minimum, maximum, unit: str, step: float = 1):
     )
 
 
+#: what the phase field offers: measure it, one leg, or the legs a unit spans
+PHASE_CHOICES = ("0", "1", "2", "3", "1+2", "1+3", "2+3", "1+2+3")
+
+
+def _phase_choice(value) -> str:
+    """A stored placement as the field's option - 1 and "1" alike, 0 as "0"."""
+    legs = legs_of(parse_legs(value))
+    return "+".join(str(leg) for leg in legs) if legs else "0"
+
+
 def _unit_schema() -> vol.Schema:
     """The per-unit entity picker, shared by setup and reconfiguration."""
     return vol.Schema(
@@ -162,8 +173,14 @@ def _unit_schema() -> vol.Schema:
             vol.Optional(CONF_DISCHARGE_LIMIT): _NUMBER,
             # 0 = work it out by probing. Anyone who has read the meter cupboard
             # can just say so, and what they say wins over any measurement.
-            vol.Optional(CONF_UNIT_PHASE, default=0): vol.All(
-                int, vol.Range(min=0, max=3)
+            # Several legs for a unit that spans them: two packs joined into one
+            # home in the Anker app are one unit on two legs (3 December).
+            vol.Optional(CONF_UNIT_PHASE, default="0"): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=list(PHASE_CHOICES),
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                    translation_key="unit_phase",
+                )
             ),
         }
     )
@@ -936,11 +953,12 @@ class BatteryManagementOptionsFlow(OptionsFlow):
                 return await self.async_step_unit_modes()
 
         current = self._units[self._unit_index]
+        shown = dict(user_input or current)
+        # entries from before several legs were possible hold a bare number
+        shown[CONF_UNIT_PHASE] = _phase_choice(shown.get(CONF_UNIT_PHASE))
         return self.async_show_form(
             step_id="units",
-            data_schema=self.add_suggested_values_to_schema(
-                _unit_schema(), user_input or current
-            ),
+            data_schema=self.add_suggested_values_to_schema(_unit_schema(), shown),
             errors=errors,
             description_placeholders={
                 "index": str(self._unit_index + 1),

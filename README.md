@@ -737,6 +737,15 @@ would mean guarding the leg that was never in danger, so no answer is much bette
 than a wrong one. Whatever it saw is kept in the **Phase detection** sensor's
 `probes` attribute, and in the diagnostics download.
 
+**A unit on several legs.** Two packs joined into one home in the Anker app
+show up as one battery of 28 kWh and 7 kW, wired to two legs. A probe sees both
+legs move and rightly refuses, so such a unit is set by hand: the **Phase**
+field under *Battery unit entities* takes 1+2, 1+3, 2+3 or 1+2+3 as well as a
+single leg. Half the power of a two-leg unit is then counted on each leg, its
+ceiling is the tighter leg's room times two, and both legs are guarded. With
+leg 1 alone, as before, all 7 kW was counted on leg 1 and leg 3 went unseen.
+The *phase* sensor then reads `L1+L3`.
+
 It measures when:
 
 - a placement is missing — including on a fresh install,

@@ -64,9 +64,53 @@ def room(other: dict[int, float], limit_w: float) -> tuple[dict[int, float], dic
     return discharge, charge
 
 
+def legs_of(placement) -> tuple[int, ...]:
+    """The legs a placement covers: one leg, several, or none (unknown)."""
+    if placement is None:
+        return ()
+    if isinstance(placement, (list, tuple, set)):
+        return tuple(sorted({int(p) for p in placement}))
+    return (int(placement),) if int(placement) else ()
+
+
+def parse_legs(value) -> int | tuple[int, ...] | None:
+    """A typed-in placement: one leg as its number, several as a tuple.
+
+    3 December: two packs joined into one home in the Anker app are one unit
+    on two legs. So the field takes "1+3" as well as 1, 2 or 3; 0, blank or
+    anything it cannot read means "work it out".
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, (list, tuple, set)):
+        parts = list(value)
+    elif isinstance(value, str):
+        parts = [x for x in value.replace("L", "").replace(",", "+").split("+") if x.strip()]
+    else:
+        parts = [value]
+    legs = set()
+    for part in parts:
+        try:
+            leg = int(str(part).strip())
+        except ValueError:
+            return None
+        if leg in (1, 2, 3):
+            legs.add(leg)
+    if not legs:
+        return None
+    ordered = tuple(sorted(legs))
+    return ordered[0] if len(ordered) == 1 else ordered
+
+
+def leg_text(placement) -> str | None:
+    """"1", or "1+3" for a unit on several legs - for traces and sensors."""
+    legs = legs_of(placement)
+    return "+".join(str(p) for p in legs) if legs else None
+
+
 def unit_ceilings(
     names: list[str],
-    phase_of: dict[str, int | None],
+    phase_of: dict,
     available: dict[int, float],
     unit_max: dict[str, float],
 ) -> dict[str, float]:
@@ -82,23 +126,32 @@ def unit_ceilings(
     main fuse. In practice it is invisible while the house is quiet - a leg
     doing 500 W of 5175 has more room than a pack can use - and only bites when
     it was going to matter anyway.
+
+    A unit on several legs (two packs joined into one home, 3 December) puts
+    an equal part of its power on each: it gets its share of every one of its
+    legs, and the tightest of them, times the number of legs, is its ceiling.
+    A leg it is on that has no reading makes it unknown, like no leg at all.
     """
-    by_phase: dict[int, list[str]] = defaultdict(list)
+    placed: dict[str, tuple[int, ...]] = {}
     unknown: list[str] = []
     for name in names:
-        phase = phase_of.get(name)
-        if phase is None or phase not in available:
+        legs = legs_of(phase_of.get(name))
+        if not legs or any(p not in available for p in legs):
             unknown.append(name)
         else:
-            by_phase[phase].append(name)
+            placed[name] = legs
+    members: dict[int, int] = defaultdict(int)
+    for legs in placed.values():
+        for phase in legs:
+            members[phase] += 1
 
     ceilings: dict[str, float] = {}
     claimed: dict[int, float] = {p: 0.0 for p in available}
-    for phase, members in by_phase.items():
-        share = available[phase] / len(members)
-        for name in members:
-            ceilings[name] = min(unit_max[name], max(share, 0.0))
-            claimed[phase] += ceilings[name]
+    for name, legs in placed.items():
+        per_leg = min(available[p] / members[p] for p in legs)
+        ceilings[name] = min(unit_max[name], max(per_leg, 0.0) * len(legs))
+        for phase in legs:
+            claimed[phase] += ceilings[name] / len(legs)
 
     if unknown:
         spare = min(

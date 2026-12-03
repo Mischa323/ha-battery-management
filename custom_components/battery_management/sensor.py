@@ -26,6 +26,7 @@ from .const import (
     TRADE_STATES,
 )
 from .coordinator import BatteryCoordinator, UnitConfig
+from .phases import legs_of
 
 
 async def async_setup_entry(
@@ -930,7 +931,9 @@ class UnitTargetSensor(_BaseSensor):
             "soc": status.soc,
             # which leg of the supply this pack sits on, once known - the fuse
             # protection is only as good as this answer
-            "phase": self.coordinator.unit_phase.get(self._unit_name),
+            "phase": self.coordinator._phase_shown(
+                self.coordinator.unit_phase.get(self._unit_name)
+            ),
         }
 
 
@@ -989,7 +992,10 @@ class PhaseDetectionSensor(_BaseSensor):
     @property
     def extra_state_attributes(self) -> dict:
         return {
-            "unit_phase": dict(self.coordinator.unit_phase),
+            "unit_phase": {
+                name: self.coordinator._phase_shown(phase)
+                for name, phase in self.coordinator.unit_phase.items()
+            },
             "detected_at": self.coordinator.phase_detected_at,
             # the deltas each probe saw - the only way to tell a confident
             # placement from a lucky one
@@ -1030,7 +1036,10 @@ class UnitPhaseSensor(_BaseSensor):
     @property
     def native_value(self) -> str | None:
         phase = self.coordinator.unit_phase.get(self._unit_name)
-        return None if phase is None else f"L{phase}"
+        if phase is None:
+            return None
+        # a unit on several legs, two packs joined into one home: "L1+L3"
+        return "+".join(f"L{leg}" for leg in legs_of(phase))
 
     @property
     def extra_state_attributes(self) -> dict:
