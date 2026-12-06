@@ -107,8 +107,8 @@ async def test_it_is_asked_with_the_context_the_algorithm_worked_out(trading):
 async def test_no_reason_today_takes_back_its_own_advice(trading):
     system = trading()
     provider = Answers(
-        {"advise": True, "intents": ["meer_inkopen"], "reason": "piek", "hours": 6,
-         **knobs(day_goal=25)},
+        {"advise": True, "intents": ["minder_verkopen"], "reason": "piek", "hours": 6,
+         **knobs(sell_floor=70)},
         {"advise": False, "reason": "Een gewone dag", "hours": None, **knobs()},
     )
     helper = assistant(system, provider)
