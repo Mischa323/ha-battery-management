@@ -790,3 +790,7 @@ DEFAULT_AI_MAX_TEMP = 28.0     # and so does one warmer than this
 
 #: the states of the assistant sensor
 ASSISTANT_STATES = ("off", "ready", "busy", "downloading", "error")
+#: the outdoor temperature the airco is learned against, and whether the
+#: residents' presence pattern may go along to a provider in the cloud
+CONF_AI_OUTDOOR_SENSOR = "ai_outdoor_sensor"
+CONF_AI_SHARE_PATTERNS = "ai_share_patterns"

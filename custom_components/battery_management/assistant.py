@@ -34,15 +34,19 @@ authority.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
+import os
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.util import dt as dt_util
 
+from . import learning
 from .const import (
     ADVICE_KNOBS,
     CONF_AI_ADVISER,
@@ -55,18 +59,22 @@ from .const import (
     CONF_AI_MODEL,
     CONF_AI_NOTE,
     CONF_AI_NOTIFY,
+    CONF_AI_OUTDOOR_SENSOR,
     CONF_AI_PERSONS,
     CONF_AI_PROVIDER,
     CONF_AI_SCHEDULE,
+    CONF_AI_SHARE_PATTERNS,
     CONF_AI_TASK_ENTITY,
     CONF_AI_THRESHOLD,
     CONF_AI_URL,
+    CONF_TRACE_DAYS,
     DEFAULT_AI_MAX_TEMP,
     DEFAULT_AI_MIN_TEMP,
     DEFAULT_AI_THRESHOLD,
     DEFAULT_ANTHROPIC_MODEL,
     DEFAULT_OLLAMA_MODEL,
     DEFAULT_OPENAI_URL,
+    DEFAULT_TRACE_DAYS,
     DOMAIN,
     PROVIDER_AI_TASK,
     PROVIDER_ANTHROPIC,
@@ -623,34 +631,72 @@ def make_provider(hass, config: dict, **kwargs) -> Provider | None:
 # -- what is asked ----------------------------------------------------------------
 
 ADVISER_SYSTEM = """Je bent de energie-adviseur van een thuisbatterij met een dynamisch \
-stroomcontract. Een algoritme stuurt de accu zelf, elke 15 seconden. Jij mag alleen \
-voor de komende uren (maximaal 24) een paar instellingen bijstellen, en alleen als \
-daar een duidelijke reden voor is. Bij twijfel geef je geen advies: advise = false.
+stroomcontract. Een algoritme stuurt de accu zelf, elke 15 seconden, en rekent zelf al \
+uit wanneer inkopen en verkopen loont. Jij mag alleen voor de komende uren (maximaal \
+24) een paar instellingen bijstellen, en alleen als je iets weet dat het algoritme niet \
+weet: kou of warmte uit het weerbericht, wie er thuis is, een afspraak, wat eerder \
+gebeurde. Bij twijfel geef je geen advies: advise = false.
 
-Wat je mag bijstellen (null = laten zoals het is):
-- minimum_charge (0-80 %): wat de accu vasthoudt voor de piek. Hoger als er een \
-uitzonderlijk dure piek komt die de accu anders niet haalt.
-- sell_floor (20-100 %): tot hoe ver verkopen aan het net mag. Hoger (100 = niet \
-verkopen) als het huis de stroom later zelf duurder nodig heeft.
-- trade_margin (0-0.20 EUR/kWh): minimale winst per verkochte kWh. Hoger om alleen \
-in de duurste kwartieren te verkopen.
-- price_margin (0-0.10 EUR/kWh): hoeveel goedkoper inkopen moet zijn dan de dure \
-uren. Lager om op een dure dag ruimer in te kopen.
-- day_goal (0-60 kWh): hoeveel de accu vandaag laadt.
+De knoppen. Vul alleen in wat je echt anders wilt dan knobs.own; de rest null.
+- day_goal (0-60 kWh): hoeveel de accu vandaag laadt. HOGER = MEER inkopen. LAGER = \
+MINDER inkopen.
+- price_margin (0-0.10 EUR/kWh): hoeveel goedkoper een uur moet zijn voordat er \
+ingekocht wordt. HOGER = MINDER inkopen (strenger). LAGER = MEER inkopen.
+- minimum_charge (0-80 %): wat de accu vasthoudt voor de dure uren. HOGER = MEER \
+vasthouden. LAGER = MINDER vasthouden.
+- sell_floor (20-100 %): tot hoe ver verkopen aan het net mag. HOGER = MINDER verkopen \
+(100 = niet verkopen). LAGER = MEER verkopen.
+- trade_margin (0-0.20 EUR/kWh): minimale winst per verkochte kWh. HOGER = MINDER \
+verkopen. LAGER = MEER verkopen.
+
+intents: wat je wilt bereiken, een of meer van meer_inkopen, minder_inkopen, \
+meer_vasthouden, minder_vasthouden, meer_verkopen, minder_verkopen. Elke knop die je \
+verandert moet de kant van een intent op gaan. Een knop die de andere kant op gaat, \
+wordt weggelaten.
 
 Regels:
-1. Reken niet zelf met prijzen. Gebruik de conclusies uit de context: per uur de \
-prijs, de rol (cheap, normal, dear) en wat het plan doet (buy, sell, hold), wanneer \
-de accu leeg is (empty_at) en hoeveel er dan tekort is (short_kwh).
-2. Alleen advies bij een duidelijke reden: een uitzonderlijk dure piek, een tekort \
-in de piek, of iets bijzonders uit de extra informatie.
-3. Blijf binnen knobs.bounds. knobs.own zijn de eigen instellingen van de eigenaar; \
-wijk daar alleen van af als het echt helpt.
-4. hours: hoe lang het advies geldt (1-24), tot na de piek waar het om gaat.
-5. reason: een korte Nederlandse zin die zegt waarom (of waarom niet)."""
+1. Reken niet zelf met prijzen. Gebruik de conclusies uit de context.
+2. Lees buying.says. Is buying.pays false, dan kost inkopen om op te slaan geld: \
+adviseer dan nooit meer_inkopen.
+3. short_kwh_by_role zegt in welke uren de accu tekortschiet. Een tekort in normale of \
+goedkope uren is GEEN reden om meer in te kopen: het net levert die uren voor \
+ongeveer dezelfde prijs. Alleen een tekort in dure uren (dear) kan een reden zijn.
+4. windows geeft de goedkope en dure blokken. Een advies over inkopen moet gelden tot \
+na het goedkope blok waarin gekocht wordt, een advies over vasthouden of verkopen tot \
+na het dure blok. Kies hours zo.
+5. Lees het geheugen: wat je eerder adviseerde en wat er daarna gebeurde. Herhaal geen \
+advies dat niet nodig bleek.
+6. reason: een korte Nederlandse zin die zegt waarom, met het getal uit de context \
+waar je op leunt."""
+
+#: what an advice may want; every knob it turns has to point one of these ways
+INTENTS = (
+    "meer_inkopen",
+    "minder_inkopen",
+    "meer_vasthouden",
+    "minder_vasthouden",
+    "meer_verkopen",
+    "minder_verkopen",
+)
+
+#: which way each knob pushes when it goes up: (what, +1 more / -1 less)
+KNOB_EFFECT: dict[str, tuple[str, int]] = {
+    "day_goal": ("inkopen", +1),
+    "price_margin": ("inkopen", -1),
+    "minimum_charge": ("vasthouden", +1),
+    "sell_floor": ("verkopen", -1),
+    "trade_margin": ("verkopen", -1),
+}
 
 ADVISER_FIELDS = [
-    Field("advise", "boolean", "Is er vandaag een duidelijke reden om iets bij te stellen?"),
+    Field("advise", "boolean", "Is er een duidelijke reden om iets bij te stellen?"),
+    Field(
+        "intents",
+        "choices",
+        "Wat je wilt bereiken; leeg als je niets adviseert.",
+        nullable=True,
+        options=INTENTS,
+    ),
     Field("reason", "string", "Een korte Nederlandse zin waarom (of waarom niet)."),
     Field("hours", "integer", "Hoeveel uur het advies geldt, 1 tot 24.", nullable=True),
     Field("minimum_charge", "number", "Minimaal laden in procent, 0 tot 80, of null.", nullable=True),
@@ -659,6 +705,90 @@ ADVISER_FIELDS = [
     Field("price_margin", "number", "Prijsmarge bij inkopen in EUR/kWh, 0 tot 0.10, of null.", nullable=True),
     Field("day_goal", "number", "Dagdoel in kWh, 0 tot 60, of null.", nullable=True),
 ]
+
+
+def vet_advice(
+    values: dict[str, float], intents: list[str], own: dict[str, float], context: dict
+) -> tuple[dict[str, float], list[str]]:
+    """What of an advice stands, and why the rest does not.
+
+    A model is a suggestion, not an authority (6 December). The first real
+    advice raised the purchase margin - which buys LESS - while its reason
+    was to buy more, and it raised the day goal for hours where buying to
+    store loses money. So, per knob:
+
+    - the owner's own value again is no advice at all;
+    - a knob that pushes against every intent the model gave is dropped;
+    - buying more is dropped when the context says it does not pay;
+    - holding more is dropped when there are no dear hours to hold for.
+    """
+    kept: dict[str, float] = {}
+    notes: list[str] = []
+    wanted = set(intents or ())
+    buying = context.get("buying") or {}
+    dear_ahead = any(w.get("role") == "dear" for w in context.get("windows") or [])
+    for knob, value in values.items():
+        mine = own.get(knob)
+        if mine is not None and abs(float(value) - float(mine)) < 1e-9:
+            continue                      # the owner's value: nothing to advise
+        what, sign = KNOB_EFFECT[knob]
+        up = mine is None or float(value) > float(mine)
+        effect = ("meer_" if (sign > 0) == up else "minder_") + what
+        if effect not in wanted:
+            notes.append(
+                f"{knob} {value:g} weggelaten: dat is {effect}, en de bedoeling was "
+                f"{', '.join(sorted(wanted)) or 'niet opgegeven'}"
+            )
+            continue
+        if effect == "meer_inkopen" and buying.get("pays") is False:
+            notes.append(f"{knob} {value:g} weggelaten: meer inkopen loont niet")
+            continue
+        if effect == "meer_vasthouden" and not dear_ahead:
+            notes.append(f"{knob} {value:g} weggelaten: geen dure uren om voor vast te houden")
+            continue
+        kept[knob] = float(value)
+    return kept, notes
+
+
+def advice_until(
+    kept: dict[str, float], hours: int, context: dict, now: datetime
+) -> tuple[datetime, str | None]:
+    """How long an advice holds: what the model asked, but at least through
+    the stretch it is about - the cheap hours for buying, the dear hours for
+    holding and selling - and never beyond a day.
+
+    The first real advice to buy more expired at 02:43, before the cheap
+    hours it was about had even begun.
+    """
+    until = now + timedelta(hours=max(1, min(24, hours)))
+    wanted = {KNOB_EFFECT[k][0] for k in kept}
+    roles = set()
+    if "inkopen" in wanted:
+        roles.add("cheap")
+    if wanted & {"vasthouden", "verkopen"}:
+        roles.add("dear")
+    note = None
+    cap = now + timedelta(hours=24)
+    for role in sorted(roles):
+        # the next such stretch, if it is over within the day an advice may last
+        window = next(
+            (w for w in context.get("windows") or []
+             if w.get("role") == role and _parse_end(w) and now < _parse_end(w) <= cap),
+            None,
+        )
+        if window and _parse_end(window) > until:
+            until = _parse_end(window)
+            note = f"verlengd tot na het {'goedkope' if role == 'cheap' else 'dure'} blok ({window['to']})"
+    return min(until, cap), note
+
+
+def _parse_end(window: dict) -> datetime | None:
+    try:
+        end = datetime.fromisoformat(str(window.get("ends")))
+    except ValueError:
+        return None
+    return end if end.tzinfo else None
+
 
 AIRCO_SYSTEM = """Je helpt een huishouden stroom te besparen. Niemand is thuis en de \
 stroom is nu duur. Kies welke airco's je voorstelt uit te zetten tot er iemand \
@@ -682,13 +812,121 @@ def airco_fields(candidates: list[str]) -> list[Field]:
     ]
 
 
+# -- the logbook --------------------------------------------------------------------
+
+#: where the logbook is written, beside the trace files
+LOGBOOK_DIR = "battery_management_ai"
+
+
+class AiLogbook:
+    """Every question, every answer, and what was done with it - one JSON line each.
+
+    6 December: "hoe weet ik zeker dat de AI instructies goed werken en maakt
+    het logs". The sensor shows the last answer and Home Assistant's own log
+    starts afresh at every restart; this keeps them all, one file a day in
+    `config/battery_management_ai/`, for as long as the trace files are kept.
+    It is also what the assistant's memory is read from.
+    """
+
+    def __init__(self, hass, directory: str, days: int) -> None:
+        self.hass = hass
+        self.directory = directory
+        self.days = max(1, int(days))
+        self._pruned: str | None = None
+
+    def path_for(self, moment: datetime) -> str:
+        return os.path.join(self.directory, f"{dt_util.as_local(moment):%Y-%m-%d}.jsonl")
+
+    async def async_write(self, record: dict) -> None:
+        line = json.dumps(record, ensure_ascii=False, default=str)
+        path = self.path_for(dt_util.utcnow())
+        try:
+            await self.hass.async_add_executor_job(self._append, path, line)
+        except Exception as err:  # noqa: BLE001 - a full disk must not stop the advice
+            _LOGGER.warning("assistant: could not write the logbook: %s", err)
+
+    def _append(self, path: str, line: str) -> None:
+        os.makedirs(self.directory, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+        day = os.path.basename(path)
+        if self._pruned != day:
+            self._pruned = day
+            for name in sorted(n for n in os.listdir(self.directory) if n.endswith(".jsonl"))[: -self.days]:
+                try:
+                    os.remove(os.path.join(self.directory, name))
+                except OSError:
+                    pass
+
+    async def async_read(self, days: int = 7) -> list[dict]:
+        """The records of the last `days` files, oldest first."""
+        return await self.hass.async_add_executor_job(self._read, days)
+
+    def _read(self, days: int) -> list[dict]:
+        try:
+            names = sorted(n for n in os.listdir(self.directory) if n.endswith(".jsonl"))[-days:]
+        except OSError:
+            return []
+        out: list[dict] = []
+        for name in names:
+            try:
+                with open(os.path.join(self.directory, name), encoding="utf-8") as handle:
+                    for line in handle:
+                        try:
+                            out.append(json.loads(line))
+                        except ValueError:
+                            continue
+            except OSError:
+                continue
+        return out
+
+
 # -- what it does with the answers -------------------------------------------------
+
+
+def _with_unit(value, unit) -> str:
+    return f"{value} {unit}" if unit and value not in (None, "unknown", "unavailable") else str(value)
+
+
+def describe_state(entity_id: str, state) -> str:
+    """One entity as one line a model can read: "- Outdoor: 4.5 °C".
+
+    The bare state is "4.5" - a temperature, a price or a percentage, the
+    model has to guess. A weather entity's state is only "rainy", a calendar's
+    only "on"; what matters is in the attributes, so the useful ones come along.
+    """
+    attrs = state.attributes
+    name = attrs.get("friendly_name") or entity_id
+    domain = entity_id.split(".", 1)[0]
+    line = f"- {name}: {_with_unit(state.state, attrs.get('unit_of_measurement'))}"
+    extras: list[str] = []
+    if domain == "weather":
+        if attrs.get("temperature") is not None:
+            extras.append(_with_unit(attrs["temperature"], attrs.get("temperature_unit") or "°C"))
+        if attrs.get("humidity") is not None:
+            extras.append(f"luchtvochtigheid {attrs['humidity']} %")
+        if attrs.get("wind_speed") is not None:
+            extras.append("wind " + _with_unit(attrs["wind_speed"], attrs.get("wind_speed_unit")))
+    elif domain == "calendar" and attrs.get("message"):
+        now_or_next = "nu" if state.state == "on" else "volgende"
+        extras.append(
+            f"{now_or_next}: {attrs['message']} van {attrs.get('start_time')} tot {attrs.get('end_time')}"
+        )
+    elif domain == "climate":
+        if attrs.get("hvac_action"):
+            extras.append(f"bezig: {attrs['hvac_action']}")
+        if attrs.get("current_temperature") is not None:
+            extras.append(f"binnen {attrs['current_temperature']} °C")
+        if attrs.get("temperature") is not None:
+            extras.append(f"ingesteld op {attrs['temperature']} °C")
+    return line + (f" ({', '.join(extras)})" if extras else "")
 
 
 class Assistant:
     """Runs what the owner switched on, with the provider the owner chose."""
 
-    def __init__(self, hass, entry, coordinator, *, provider: Provider | None = None) -> None:
+    def __init__(self, hass, entry, coordinator, *, provider: Provider | None = None,
+                 logbook_dir: str | None = None) -> None:
         self.hass = hass
         self.entry = entry
         self.coordinator = coordinator
@@ -699,6 +937,9 @@ class Assistant:
         self.download: float | None = None
         self.downloading = False
         self.snapshot: list[dict] = []
+        self.profile: dict = {}
+        self.diary: dict = {}
+        self._diary_at: datetime | None = None
         self.declined = False
         self.pending: dict | None = None
         self.quiet_until: datetime | None = None
@@ -706,8 +947,20 @@ class Assistant:
         self._unsubs: list = []
         self._tasks: set = set()
         self._store = None
+        self.logbook: AiLogbook | None = None
+        config = getattr(hass, "config", None)
+        if logbook_dir is not None:
+            self.logbook = AiLogbook(hass, logbook_dir, self._log_days())
+        elif config is not None and hasattr(config, "path"):
+            self.logbook = AiLogbook(hass, config.path(LOGBOOK_DIR), self._log_days())
 
     # -- settings --------------------------------------------------------------
+
+    def _log_days(self) -> int:
+        try:
+            return int(self.config.get(CONF_TRACE_DAYS, DEFAULT_TRACE_DAYS))
+        except (TypeError, ValueError):
+            return DEFAULT_TRACE_DAYS
 
     @property
     def adviser_on(self) -> bool:
@@ -744,6 +997,8 @@ class Assistant:
         self.status = dict(stored.get("status") or {})
         self.snapshot = list(stored.get("snapshot") or [])
         self.declined = bool(stored.get("declined"))
+        self.profile = dict(stored.get("profile") or {})
+        self.diary = dict(stored.get("diary") or {})
         from homeassistant.helpers.event import (
             async_track_state_change_event,
             async_track_time_change,
@@ -764,6 +1019,17 @@ class Assistant:
             )
         if self.provider is None:
             return
+        from homeassistant.helpers.event import async_call_later
+
+        # what the house does: a diary every minute, the patterns once a night
+        # (and shortly after a start, once the recorder is up)
+        self._unsubs.append(
+            async_track_time_interval(self.hass, self._diary_tick, timedelta(minutes=1))
+        )
+        self._unsubs.append(
+            async_track_time_change(self.hass, self._scheduled_profile, hour=4, minute=20, second=0)
+        )
+        self._unsubs.append(async_call_later(self.hass, 120, self._scheduled_profile))
         if self.adviser_on:
             if self.config.get(CONF_AI_SCHEDULE, SCHEDULE_HOURLY) == SCHEDULE_TWICE:
                 times = [(6, 5), (13, 35)]
@@ -796,18 +1062,26 @@ class Assistant:
     async def _save(self) -> None:
         if self._store is None:
             return
-        await self._store.async_save(
-            {"status": self.status, "snapshot": self.snapshot, "declined": self.declined}
-        )
+        await self._store.async_save(self._stored())
+
+    def _stored(self) -> dict:
+        return {
+            "status": self.status, "snapshot": self.snapshot, "declined": self.declined,
+            "profile": self.profile, "diary": self.diary,
+        }
 
     def _changed(self) -> None:
         self.coordinator._notify()
 
     def _record(self, job: str, *, reason: str | None = None, error: AssistantError | str | None = None,
-                answer: dict | None = None) -> None:
+                answer: dict | None = None, dropped: list[str] | None = None,
+                duration: float | None = None) -> None:
         now = dt_util.utcnow().isoformat()
         self.status["last_job"] = job
         self.status["last_asked"] = now
+        if duration is not None:
+            self.status["last_duration_s"] = round(duration, 1)
+        self.status["last_dropped"] = list(dropped or [])
         if error is not None:
             self.status["last_error"] = str(error)[:300]
             self.status["last_error_at"] = now
@@ -843,6 +1117,9 @@ class Assistant:
             "last_asked": self.status.get("last_asked"),
             "last_job": self.status.get("last_job"),
             "last_reason": self.status.get("last_reason"),
+            "last_answer": self.status.get("last_answer"),
+            "last_dropped": self.status.get("last_dropped") or [],
+            "last_duration_s": self.status.get("last_duration_s"),
             "last_error": self.status.get("last_error"),
             "last_error_at": self.status.get("last_error_at"),
             "download_progress": round(self.download * 100) if self.download is not None else None,
@@ -907,23 +1184,188 @@ class Assistant:
     async def _scheduled_advice(self, _now=None) -> None:
         await self.async_advise()
 
-    def _extra_information(self) -> str:
+    async def async_extra_information(self) -> str:
+        """The extra entities, as a model can read them: with their unit, and
+        for a forecast, a calendar or an airco what the bare state leaves out."""
         lines = []
         for entity_id in self.config.get(CONF_AI_EXTRA_ENTITIES) or []:
             state = self.hass.states.get(entity_id)
             if state is None:
                 continue
-            name = state.attributes.get("friendly_name") or entity_id
-            lines.append(f"- {name}: {state.state}")
+            lines.append(describe_state(entity_id, state))
+            if entity_id.startswith("weather."):
+                forecast = await self._forecast(entity_id, state)
+                if forecast:
+                    lines.append(forecast)
         return "\n".join(lines) or "- geen"
 
-    def adviser_prompt(self, context: dict) -> str:
+    async def _forecast(self, entity_id: str, state) -> str | None:
+        """The days ahead - or the hours, for a weather entity without days.
+
+        Since 2024 a forecast is no longer an attribute: it is asked for with
+        `weather.get_forecasts`. An entity that offers neither is left at what
+        its state already said.
+        """
+        unit = state.attributes.get("temperature_unit") or "°C"
+        for kind in ("daily", "twice_daily", "hourly"):
+            try:
+                response = await self.hass.services.async_call(
+                    "weather",
+                    "get_forecasts",
+                    {"entity_id": entity_id, "type": kind},
+                    blocking=True,
+                    return_response=True,
+                )
+            except Exception:  # noqa: BLE001 - this kind is not offered; try the next
+                continue
+            items = ((response or {}).get(entity_id) or {}).get("forecast") or []
+            if not items:
+                continue
+            # three days, or the next twelve hours in steps of three
+            picked = items[:3] if kind != "hourly" else items[:12:3]
+            parts = []
+            for item in picked:
+                moment = dt_util.parse_datetime(str(item.get("datetime") or ""))
+                when = (
+                    dt_util.as_local(moment).strftime("%d-%m" if kind != "hourly" else "%H:%M")
+                    if moment else "?"
+                )
+                high, low = item.get("temperature"), item.get("templow")
+                temperature = f"{low}/{high} {unit}" if low is not None else f"{high} {unit}"
+                parts.append(f"{when} {item.get('condition') or ''} {temperature}".strip())
+            label = "per dag" if kind != "hourly" else "per uur"
+            return f"  verwachting {label}: " + "; ".join(parts)
+        return None
+
+    def adviser_prompt(self, context: dict, extra: str = "- geen", learned: str = "") -> str:
         note = str(self.config.get(CONF_AI_NOTE) or "").strip() or "niets bijzonders"
         return (
-            f"Over het huis: {note}\n\n"
-            f"Context van de accu:\n{json.dumps(context, ensure_ascii=False, default=str)}\n\n"
-            f"Extra informatie:\n{self._extra_information()}"
+            f"Over het huis (van de eigenaar): {note}\n\n"
+            + (f"{learned}\n\n" if learned else "")
+            + f"Context van de accu:\n{json.dumps(context, ensure_ascii=False, default=str)}\n\n"
+            f"Extra informatie:\n{extra}"
         )
+
+    @property
+    def share_patterns(self) -> bool:
+        """Whether the residents' presence pattern may go along. At home with
+        Ollama by default; to a cloud provider only when the owner says so."""
+        default = self.config.get(CONF_AI_PROVIDER) == PROVIDER_OLLAMA
+        return bool(self.config.get(CONF_AI_SHARE_PATTERNS, default))
+
+    async def async_learned_text(self) -> str:
+        """What was learned from the house and from earlier advice, in words."""
+        parts = []
+        if self.share_patterns and self.profile.get("presence_text"):
+            parts.append(self.profile["presence_text"])
+        if self.profile.get("airco_text"):
+            parts.append(self.profile["airco_text"])
+        records = await self.logbook.async_read(learning.MEMORY_DAYS + 1) if self.logbook else []
+        memory = learning.memory_text(self.diary, records, dt_util.as_local(dt_util.utcnow()).date())
+        if memory:
+            parts.append(memory)
+        if not parts:
+            return ""
+        return "Wat ik zelf over het huis geleerd heb:\n" + "\n".join(parts)
+
+    # -- learning from the house -------------------------------------------------
+
+    async def _diary_tick(self, _now=None) -> None:
+        try:
+            self._diary_step()
+        except Exception:  # noqa: BLE001 - a diary is never worth a broken timer
+            _LOGGER.debug("assistant: diary step failed", exc_info=True)
+
+    def _diary_step(self) -> None:
+        now = dt_util.utcnow()
+        seconds = (now - self._diary_at).total_seconds() if self._diary_at else 0.0
+        self._diary_at = now
+        current = self.coordinator.current_price() or {}
+        learning.diary_add(
+            self.diary, now, min(seconds, 180.0),
+            getattr(self.coordinator, "last_grid_observed", None),
+            current.get("role"), current.get("price"), self.coordinator.actual_soc(),
+        )
+        if self._store is not None:
+            self._store.async_delay_save(self._stored, 300)
+
+    async def _scheduled_profile(self, _now=None) -> None:
+        await self.async_refresh_profile()
+
+    def _outdoor_sensor(self) -> str | None:
+        chosen = self.config.get(CONF_AI_OUTDOOR_SENSOR)
+        if chosen:
+            return str(chosen)
+        for entity_id in self.config.get(CONF_AI_EXTRA_ENTITIES) or []:
+            state = self.hass.states.get(entity_id)
+            if state is None or state.attributes.get("unit_of_measurement") not in ("°C", "°F"):
+                continue
+            name = f"{entity_id} {state.attributes.get('friendly_name', '')}".lower()
+            if "outdoor" in name or "buiten" in name or "outside" in name:
+                return entity_id
+        return None
+
+    async def _history(self, entity_id: str, start: datetime, end: datetime) -> list:
+        from homeassistant.components.recorder import get_instance, history
+
+        result = await get_instance(self.hass).async_add_executor_job(
+            functools.partial(
+                history.state_changes_during_period,
+                self.hass, start, end, entity_id, False, False, None, True,
+            )
+        )
+        return [
+            (state.last_changed, state.state, dict(state.attributes))
+            for state in result.get(entity_id.lower(), [])
+        ]
+
+    async def async_refresh_profile(self) -> dict:
+        """Read the last four weeks from the recorder and work out the patterns."""
+        end = dt_util.utcnow()
+        start = end - timedelta(days=learning.PROFILE_DAYS)
+        persons = self.persons or sorted(self.hass.states.async_entity_ids("person"))
+        climates = self.climates or [
+            e for e in self.config.get(CONF_AI_EXTRA_ENTITIES) or [] if e.startswith("climate.")
+        ]
+        outdoor = self._outdoor_sensor()
+        profile: dict[str, Any] = {"updated": end.isoformat()}
+        try:
+            if persons:
+                people = {p: await self._history(p, start, end) for p in persons}
+                profile["presence"] = learning.presence_profile(people, start, end)
+                profile["presence_text"] = learning.presence_text(profile["presence"])
+            if climates and outdoor:
+                profile["airco"] = learning.airco_profile(
+                    {c: await self._history(c, start, end) for c in climates},
+                    await self._history(outdoor, start, end),
+                    start, end,
+                )
+                profile["airco_text"] = learning.airco_text(profile["airco"])
+        except Exception as err:  # noqa: BLE001 - no recorder, or it is busy: next night
+            _LOGGER.info("assistant: could not read the history: %s", err)
+            profile["error"] = str(err)[:200]
+        self.profile = profile
+        await self._save()
+        self._changed()
+        return profile
+
+    def profile_report(self) -> dict:
+        """What the house profile sensor shows."""
+        today = dt_util.as_local(dt_util.utcnow()).date().isoformat()
+        return {
+            "presence": self.profile.get("presence_text") or None,
+            "presence_shared": self.share_patterns,
+            "airco": self.profile.get("airco_text") or None,
+            "outdoor_sensor": self._outdoor_sensor(),
+            "presence_by_hour": self.profile.get("presence"),
+            "airco_by_temperature": (self.profile.get("airco") or {}).get("bands"),
+            "diary": {
+                day: {k: v for k, v in entry.items() if not k.startswith("_")}
+                for day, entry in sorted(self.diary.items())[-learning.MEMORY_DAYS:]
+                if day <= today
+            },
+            "error": self.profile.get("error"),
+        }
 
     async def async_advise(self) -> dict:
         """Ask for advice now and act on the answer. Returns the status."""
@@ -937,27 +1379,43 @@ class Assistant:
             return self.report()
         self.busy = True
         self._changed()
+        record: dict[str, Any] = {"job": "advice"}
+        started = time.monotonic()
         try:
-            answer = await self.provider.async_generate(
-                "battery management advice", ADVISER_SYSTEM, self.adviser_prompt(context), ADVISER_FIELDS
+            prompt = self.adviser_prompt(
+                context, await self.async_extra_information(), await self.async_learned_text()
             )
-            await self._act_on_advice(answer)
+            record["question"] = prompt
+            answer = await self.provider.async_generate(
+                "battery management advice", ADVISER_SYSTEM, prompt, ADVISER_FIELDS
+            )
+            record["answer"] = answer
+            record.update(await self._act_on_advice(answer, context, time.monotonic() - started))
         except AssistantError as err:
-            self._record("advice", error=err)
+            self._record("advice", error=err, duration=time.monotonic() - started)
+            record.update({"action": "error", "error": str(err)})
         except Exception as err:  # noqa: BLE001 - one bad answer must not stop the next
             _LOGGER.exception("assistant: advice failed")
             self._record("advice", error=AssistantError("unknown", repr(err)))
+            record.update({"action": "error", "error": repr(err)})
         finally:
             self.busy = False
+            record["duration_s"] = round(time.monotonic() - started, 1)
+            await self._log(record)
             await self._save()
             self._changed()
         return self.report()
 
-    async def _act_on_advice(self, answer: dict) -> None:
+    async def _act_on_advice(self, answer: dict, context: dict, duration: float) -> dict:
+        """Check the answer, pass on what stands, and say what happened."""
         reason = str(answer.get("reason") or "").strip()[:300]
         advise = answer.get("advise")
         if isinstance(advise, str):
             advise = advise.strip().lower() in ("true", "ja", "yes", "1")
+        intents = answer.get("intents") or []
+        if isinstance(intents, str):
+            intents = [intents]
+        intents = [str(i) for i in intents if str(i) in INTENTS]
         values: dict[str, float] = {}
         for knob in ADVICE_KNOBS:
             value = answer.get(knob)
@@ -966,33 +1424,60 @@ class Assistant:
             try:
                 values[knob] = float(value)
             except (TypeError, ValueError):
-                self._record("advice", error=AssistantError("bad_answer", f"{knob}={value!r}"))
-                return
+                error = AssistantError("bad_answer", f"{knob}={value!r}")
+                self._record("advice", error=error, duration=duration)
+                return {"action": "refused", "error": str(error)}
+        notes: list[str] = []
         if advise and values:
-            try:
-                hours = int(float(answer.get("hours") or 12))
-            except (TypeError, ValueError):
-                hours = 12
-            hours = max(1, min(24, hours))
-            try:
-                await self.coordinator.async_set_advice(
-                    values,
-                    reason=reason or "AI-advies",
-                    until=dt_util.utcnow() + timedelta(hours=hours),
-                    source="ai",
+            own = {knob: self.coordinator.own_value(knob) for knob in ADVICE_KNOBS}
+            kept, notes = vet_advice(values, intents, own, context)
+            if kept:
+                try:
+                    hours = int(float(answer.get("hours") or 12))
+                except (TypeError, ValueError):
+                    hours = 12
+                now = dt_util.utcnow()
+                until, longer = advice_until(kept, hours, context, now)
+                if longer:
+                    notes.append(longer)
+                try:
+                    await self.coordinator.async_set_advice(
+                        kept, reason=reason or "AI-advies", until=until, source="ai"
+                    )
+                except ValueError as err:
+                    # out of bounds is refused, not clamped (3 December), and
+                    # the advice standing before stays as it was
+                    error = AssistantError("out_of_bounds", str(err))
+                    self._record("advice", error=error, dropped=notes, duration=duration)
+                    return {"action": "refused", "error": str(error), "dropped": notes}
+                self._record(
+                    "advice", reason=reason, answer={**kept, "until": until.isoformat()},
+                    dropped=notes, duration=duration,
                 )
-            except ValueError as err:
-                # out of bounds is refused, not clamped (3 December), and the
-                # advice standing before stays as it was
-                self._record("advice", error=AssistantError("out_of_bounds", str(err)))
-                return
-            self._record("advice", reason=reason, answer={**values, "hours": hours})
-            return
-        # no reason today: the newest word is the advice, so none of ours stands
+                return {"action": "advice", "advice": kept, "until": until.isoformat(),
+                        "intents": intents, "dropped": notes,
+                        "applied": bool(self.coordinator.ai_advice_live)}
+        # no reason today, or nothing of it stood: the newest word is the
+        # advice, so none of ours stands either
         standing = getattr(self.coordinator, "_advice", None) or {}
-        if standing.get("source") == "ai":
+        cleared = standing.get("source") == "ai"
+        if cleared:
             await self.coordinator.async_clear_advice()
-        self._record("advice", reason=reason or "geen advies", answer={})
+        if advise and values and not notes:
+            notes.append("alleen je eigen waarden: niets te adviseren")
+        self._record("advice", reason=reason or "geen advies", answer={},
+                     dropped=notes, duration=duration)
+        return {"action": "no_advice", "cleared": cleared, "dropped": notes}
+
+    async def _log(self, record: dict) -> None:
+        if self.logbook is None:
+            return
+        await self.logbook.async_write({
+            "at": dt_util.utcnow().isoformat(),
+            "provider": self.provider.kind if self.provider else None,
+            "model": self.provider.model if self.provider else None,
+            **record,
+        })
 
     # -- the airco steward ---------------------------------------------------------
 
@@ -1046,6 +1531,8 @@ class Assistant:
         if self.pending is not None:
             if now - self.pending["asked_at"] > timedelta(minutes=QUESTION_MINUTES):
                 # no answer is a no for now
+                await self._log({"job": "airco", "action": "no_answer",
+                                 "chosen": self.pending["chosen"]})
                 self.pending = None
                 self.quiet_until = now + timedelta(minutes=QUIET_MINUTES)
                 self._changed()
@@ -1107,10 +1594,17 @@ class Assistant:
             f"- {h.get('day')} {h.get('hour')}: {h.get('price')} ({h.get('role')})"
             for h in (context.get("hours") or [])[:12]
         )
+        # when people usually come home says how long "until someone is back" is
+        learned = []
+        if self.share_patterns and self.profile.get("presence_text"):
+            learned.append(self.profile["presence_text"])
+        if self.profile.get("airco_text"):
+            learned.append(self.profile["airco_text"])
         return (
             f"De stroom kost nu {self._price()} EUR/kWh.\n\n"
             f"Airco's die in aanmerking komen:\n" + "\n".join(lines)
             + f"\n\nDe uren hierna (prijs, rol):\n{hours or '- onbekend'}"
+            + ("\n\nWat ik over het huis geleerd heb:\n" + "\n".join(learned) if learned else "")
         )
 
     async def async_ask_airco(self) -> dict | None:
@@ -1121,16 +1615,17 @@ class Assistant:
         self.busy = True
         self.last_airco_ask = dt_util.utcnow()
         self._changed()
+        prompt = self.airco_prompt(candidates, self.coordinator.ai_context())
+        started = time.monotonic()
         try:
             answer = await self.provider.async_generate(
-                "airco steward",
-                AIRCO_SYSTEM,
-                self.airco_prompt(candidates, self.coordinator.ai_context()),
-                airco_fields(candidates),
+                "airco steward", AIRCO_SYSTEM, prompt, airco_fields(candidates)
             )
         except AssistantError as err:
-            self._record("airco", error=err)
+            self._record("airco", error=err, duration=time.monotonic() - started)
             self.quiet_until = dt_util.utcnow() + timedelta(minutes=QUIET_MINUTES)
+            await self._log({"job": "airco", "question": prompt, "action": "error",
+                             "error": str(err), "duration_s": round(time.monotonic() - started, 1)})
             return None
         finally:
             self.busy = False
@@ -1142,7 +1637,13 @@ class Assistant:
         # only what was on offer, whatever the model answered
         chosen = [entity for entity in candidates if entity in set(map(str, answered))]
         reason = str(answer.get("reason") or "").strip()[:300]
-        self._record("airco", reason=reason or "niets uitzetten", answer={"switch_off": chosen})
+        self._record("airco", reason=reason or "niets uitzetten", answer={"switch_off": chosen},
+                     duration=time.monotonic() - started)
+        await self._log({
+            "job": "airco", "question": prompt, "answer": answer, "offered": candidates,
+            "chosen": chosen, "action": "asked_phone" if chosen else "nothing",
+            "duration_s": round(time.monotonic() - started, 1),
+        })
         if not chosen:
             self.quiet_until = dt_util.utcnow() + timedelta(minutes=QUIET_MINUTES)
             await self._save()
@@ -1179,8 +1680,10 @@ class Assistant:
         if action == self.pending["confirm"]:
             chosen = self.pending["chosen"]
             self.pending = None
+            await self._log({"job": "airco", "action": "ja", "chosen": chosen})
             await self.async_switch_off(chosen)
         elif action == self.pending["decline"]:
+            await self._log({"job": "airco", "action": "nee", "chosen": self.pending["chosen"]})
             self.pending = None
             self.declined = True
             await self._save()
@@ -1207,6 +1710,8 @@ class Assistant:
             "climate", "turn_off", {"entity_id": [item["entity_id"] for item in snapshot]},
             blocking=True,
         )
+        await self._log({"job": "airco", "action": "switched_off",
+                         "entities": [item["entity_id"] for item in snapshot]})
         names = ", ".join(self._name(item["entity_id"]) for item in snapshot)
         await self._tell(
             "Airco uit",
@@ -1232,6 +1737,8 @@ class Assistant:
             self.snapshot = snapshot
             return
         await self._save()
+        await self._log({"job": "airco", "action": "restored", "why": why,
+                         "entities": [item["entity_id"] for item in snapshot]})
         reason = "er is iemand thuis" if why == "thuis" else "de stroom is niet duur meer"
         await self._tell("Airco terug aan", f"De airco's staan weer zoals ze stonden: {reason}.")
         self._changed()

@@ -375,18 +375,22 @@
       },
       "ai_adviser": {
         "title": "Adviseur",
-        "description": "De adviseur mag vijf instellingen bijstellen, binnen vaste grenzen en hoogstens 24 uur: prijsmarge inkopen, minimale winst verkopen, verkopen tot, minimaal laden en het dagdoel. Zolang **AI-advies toepassen** uit staat, wordt het advies alleen getoond (schaduw).",
+        "description": "De adviseur mag vijf instellingen bijstellen, binnen vaste grenzen en hoogstens 24 uur: prijsmarge inkopen, minimale winst verkopen, verkopen tot, minimaal laden en het dagdoel. Zolang **AI-advies toepassen** uit staat, wordt het advies alleen getoond (schaduw). Daarnaast leert hij uit de geschiedenis van Home Assistant: wanneer er iemand thuis is, hoe lang de airco draait bij welke buitentemperatuur, en wat zijn eerdere adviezen opleverden. Dat staat op de sensor **AI-huisprofiel**.",
         "data": {
           "ai_adviser": "Adviseur aan",
           "ai_schedule": "Hoe vaak",
           "ai_extra_entities": "Extra informatie",
-          "ai_note": "Over het huis"
+          "ai_note": "Over het huis",
+          "ai_outdoor_sensor": "Buitentemperatuur",
+          "ai_share_patterns": "Aanwezigheidspatroon meesturen"
         },
         "data_description": {
           "ai_adviser": "Vraagt het model om advies en geeft het door aan de knoppen. Met de knop **AI-advies nu vragen** kun je het meteen proberen.",
           "ai_schedule": "Elk uur geeft het beste advies. Twee keer per dag (06:05 en 13:35, als de prijzen van morgen binnen zijn) is zuiniger met een betaalde API.",
-          "ai_extra_entities": "Entiteiten waar het model rekening mee mag houden: het weerbericht, een agenda, de auto, gasten. Mag leeg.",
-          "ai_note": "Wat het model altijd moet weten, in een paar zinnen. Bijvoorbeeld: twee personen, airco's voor verwarming, thuiswerken op maandag."
+          "ai_extra_entities": "Entiteiten waar het model rekening mee mag houden: een buitentemperatuur, het weerbericht, een agenda, de auto. De eenheid gaat mee, een weerbericht brengt de verwachting voor de komende dagen mee en een agenda de afspraak. Mag leeg.",
+          "ai_note": "Wat het model altijd moet weten, in een paar zinnen. Bijvoorbeeld: twee personen, airco's voor verwarming, thuiswerken op maandag.",
+          "ai_outdoor_sensor": "Een sensor met de buitentemperatuur. Daartegen leert hij hoe lang de airco aan staat. Leeg zoekt hij zelf een 'outdoor'- of 'buiten'-sensor tussen de extra informatie.",
+          "ai_share_patterns": "Wanneer er iemand thuis is, uit de geschiedenis van de bewoners. Met Ollama blijft dat thuis en staat het standaard aan; bij Claude of een andere cloud-aanbieder gaat het naar die aanbieder, dus daar standaard uit."
         }
       },
       "ai_airco": {
@@ -555,6 +559,9 @@
           "downloading": "Model downloaden",
           "error": "Fout"
         }
+      },
+      "ai_profile": {
+        "name": "AI-huisprofiel"
       }
     },
     "select": {

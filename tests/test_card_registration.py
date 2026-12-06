@@ -243,7 +243,30 @@ async def test_the_frontend_is_not_a_hard_dependency():
     )
 
     assert "dependencies" not in manifest
-    assert manifest.get("after_dependencies") == ["http", "frontend"]
+    assert manifest.get("after_dependencies") == ["http", "frontend", "recorder"]
+
+
+def test_every_component_it_uses_is_waited_for_not_required():
+    """hassfest refuses an import of `homeassistant.components.X` unless X is
+    in the manifest's dependencies. They go in `after_dependencies`: waited
+    for when they are there, never required - the packs must be coordinated
+    whatever else fails to start. The recorder (the assistant's history,
+    6 December) cost a CI round trip before this was checked here."""
+    import json
+    import pathlib
+    import re
+
+    root = pathlib.Path(__file__).resolve().parents[1] / "custom_components/battery_management"
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    # the entity platforms are what an integration provides, not what it uses
+    platforms = {"binary_sensor", "button", "number", "select", "sensor", "switch"}
+    used = {
+        name
+        for path in root.glob("*.py")
+        for name in re.findall(r"homeassistant\.components\.([a-z_]+)", path.read_text(encoding="utf-8"))
+    } - platforms
+
+    assert used <= set(manifest.get("after_dependencies", [])), used
 
 
 async def test_it_waits_for_the_frontend_before_registering(monkeypatch, offered):

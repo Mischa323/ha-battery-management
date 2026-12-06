@@ -20,6 +20,7 @@ import statistics
 import time
 from collections import deque
 from dataclasses import dataclass
+from typing import Any
 from datetime import date, datetime, timedelta, timezone
 
 from homeassistant.core import HomeAssistant, callback
@@ -359,6 +360,42 @@ def _lot_end(lot: dict) -> datetime | None:
     except (TypeError, ValueError):
         return None
     return end if end is None or end.tzinfo else end.replace(tzinfo=timezone.utc)
+
+
+def _day_nl(day: str) -> str:
+    return {"today": "vandaag", "tomorrow": "morgen"}.get(day, day)
+
+
+def _price_windows(rows: list[dict]) -> list[dict]:
+    """The cheap and dear stretches ahead, as from-to with their mean price.
+
+    The assistant's advice has to last through the stretch it is about - an
+    advice to buy that expires before the cheap hours begin does nothing.
+    """
+    out: list[dict] = []
+    for hour in rows:
+        role = hour.get("role")
+        if role not in ("cheap", "dear"):
+            continue
+        end = hour["start"] + timedelta(hours=1)
+        last = out[-1] if out else None
+        if last and last["role"] == role and last["_end"] == hour["start"]:
+            last["_end"] = end
+            last["_prices"].append(hour["price"])
+            continue
+        out.append({"role": role, "day": hour["day"], "_start": hour["start"],
+                    "_end": end, "_prices": [hour["price"]]})
+    return [
+        {
+            "role": w["role"],
+            "day": w["day"],
+            "from": w["_start"].strftime("%H:%M"),
+            "to": w["_end"].strftime("%H:%M"),
+            "avg_price": round(sum(w["_prices"]) / len(w["_prices"]), 3),
+            "ends": w["_end"].isoformat(),
+        }
+        for w in out
+    ]
 
 
 def _slot_key_of(start: str) -> str:
@@ -874,6 +911,8 @@ class BatteryCoordinator:
         self._listeners: list = []
         #: the AI assistant (6 December), set by the integration once it runs
         self.assistant = None
+        #: slot key -> (house kWh, short kWh) from the last plan, for its context
+        self._forecast_slots: dict = {}
         # survives restarts and option changes (both of which reload the entry)
         self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
 
@@ -1086,13 +1125,21 @@ class BatteryCoordinator:
         """What a language model needs to give advice, worked out already.
 
         A small model is good at reading and poor at arithmetic, so it gets
-        conclusions rather than raw rows: the hours ahead with their price and
-        what the plan does in them, when the packs run dry, the knobs with
-        their bounds, and the advice standing.
+        conclusions rather than raw rows: the hours ahead with their price,
+        what the plan does in them, what the house is expected to use and what
+        the packs cannot give; the cheap and dear stretches; whether buying to
+        store pays at all; the knobs with their bounds, and the advice standing.
+
+        6 December: the first real advice read 15.8 kWh short "before 13:00"
+        as a reason to buy more, though those hours were normal, not dear -
+        and buying at 0.39 to save 0.41 loses money through the round trip.
+        So the shortfall now comes split by price role, and the economics of
+        buying come as a sentence.
         """
         now = dt_util.utcnow()
         plan = self.plan()
         local_now = dt_util.as_local(now)
+        per_slot = self._forecast_slots or {}
         hours: dict[str, dict] = {}
         for row in plan.get("hours") or []:
             if row.get("past"):
@@ -1106,21 +1153,39 @@ class BatteryCoordinator:
                 "hour": start.strftime("%H:00"),
                 "prices": [], "roles": [],
                 "buy": False, "sell": False, "hold": False,
+                "house": 0.0, "short": 0.0, "known": False,
+                "start": start.replace(minute=0, second=0, microsecond=0),
             })
             hour["prices"].append(float(row["price"]))
             hour["roles"].append(row.get("role") or "normal")
             for flag in ("buy", "sell", "hold"):
                 hour[flag] = hour[flag] or bool(row.get(flag))
+            draw, short = per_slot.get(_slot_key_of(row["start"]), (None, None))
+            if draw is not None:
+                hour["house"] += draw
+                hour["short"] += short
+                hour["known"] = True
         rows = []
         for hour in hours.values():
             prices = hour.pop("prices")
             roles = hour.pop("roles")
+            known = hour.pop("known")
             hour["price"] = round(sum(prices) / len(prices), 3)
             hour["role"] = max(set(roles), key=roles.count)
+            # what the house is expected to use, and what of it the packs
+            # cannot give (the grid then supplies it at this hour's price)
+            hour["house_kwh"] = round(hour.pop("house"), 2) if known else None
+            hour["short_kwh"] = round(hour.pop("short"), 2) if known else None
+            hour.pop("house", None)
+            hour.pop("short", None)
             rows.append(hour)
+        rows.sort(key=lambda h: h["start"])
         forecast = plan.get("forecast") or {}
         current = self.current_price() or {}
-        return {
+        by_role: dict[str, float] = {"dear": 0.0, "normal": 0.0, "cheap": 0.0}
+        for hour in rows:
+            by_role[hour["role"]] = by_role.get(hour["role"], 0.0) + (hour["short_kwh"] or 0.0)
+        context = {
             "now": local_now.strftime("%Y-%m-%d %H:%M"),
             "price_now": current.get("price"),
             "price_role_now": current.get("role"),
@@ -1135,9 +1200,70 @@ class BatteryCoordinator:
                 if forecast.get("empty_at") else None
             ),
             "short_kwh": forecast.get("short_kwh"),
+            "short_kwh_by_role": {role: round(kwh, 2) for role, kwh in by_role.items()},
+            "windows": _price_windows(rows),
+            "buying": self._buying_conclusion(rows),
+            "house": self._house_summary(),
             "day_goal_done_kwh": round(self.goal_done_kwh(), 2),
-            "hours": rows,
+            "hours": [
+                {k: v for k, v in hour.items() if k != "start"} for hour in rows
+            ],
             "knobs": self.advice_report(),
+        }
+        return context
+
+    def _buying_conclusion(self, rows: list[dict]) -> dict:
+        """Does buying to store pay in the hours ahead? Worked out, in words.
+
+        A kWh bought comes back as `round_trip` of a kWh and wears the packs
+        on the way, so it pays only where a later hour costs at least
+        price / round trip + wear. The model is told the cheapest hour, that
+        break-even, and the dearest hour after it - and the verdict.
+        """
+        round_trip = self.round_trip()
+        wear = self.battery_wear() or 0.0
+        out: dict[str, Any] = {
+            "round_trip": round(round_trip, 3),
+            "wear_eur_kwh": round(wear, 4),
+            "pays": None,
+            "says": "Te weinig prijzen bekend om te zeggen of inkopen loont.",
+        }
+        if not rows or round_trip <= 0:
+            return out
+        cheapest = min(rows, key=lambda h: h["price"])
+        later = [h for h in rows if h["start"] > cheapest["start"]]
+        if not later:
+            return out
+        dearest = max(later, key=lambda h: h["price"])
+        break_even = cheapest["price"] / round_trip + wear
+        pays = dearest["price"] >= break_even
+        out.update({
+            "cheapest": {"day": cheapest["day"], "hour": cheapest["hour"], "price": cheapest["price"]},
+            "break_even_eur_kwh": round(break_even, 3),
+            "dearest_after": {"day": dearest["day"], "hour": dearest["hour"], "price": dearest["price"]},
+            "pays": pays,
+            "says": (
+                f"Inkopen in het goedkoopste uur ({_day_nl(cheapest['day'])} {cheapest['hour']}, "
+                f"EUR {cheapest['price']:.2f}) loont alleen als de stroom later minstens "
+                f"EUR {break_even:.2f} kost: van elke kWh komt maar {round_trip * 100:.0f} % terug "
+                f"en de accu slijt. Het duurste uur daarna kost EUR {dearest['price']:.2f} "
+                f"({_day_nl(dearest['day'])} {dearest['hour']}), dus extra inkopen om op te slaan "
+                + ("loont." if pays else "loont NIET.")
+            ),
+        })
+        return out
+
+    def _house_summary(self) -> dict:
+        """What the house was learned to draw: standby, and per hour of the day."""
+        def profile(source: dict) -> list | None:
+            if not source:
+                return None
+            return [round(source[h]) if h in source else None for h in range(24)]
+
+        return {
+            "standby_w": (self.base_load or {}).get("w"),
+            "weekday_w_by_hour": profile(self.draw_profile),
+            "weekend_w_by_hour": profile(self.draw_profile_weekend),
         }
 
     @property
@@ -2250,6 +2376,9 @@ class BatteryCoordinator:
 
         forecast = self._forecast_block(slots, now) if slots else None
         held_at = set((forecast or {}).pop("_holds", ()))
+        # not published - the plan sensor is big enough - but kept for the
+        # assistant's context, which asks for the plan first
+        self._forecast_slots = (forecast or {}).pop("_slots", {})
         for hour in hours:
             hour["hold"] = not hour["past"] and _slot_key_of(hour["start"]) in held_at
 
@@ -3993,6 +4122,11 @@ class BatteryCoordinator:
             "actual_soc": self.actual_soc(),
             "expected_entity": self.expected_entity_id,
             "_holds": holds,
+            # per slot, for the assistant's context: what the house draws and
+            # what the packs cannot give (6 December)
+            "_slots": {
+                _slot_key(r["slot"]): (r.get("draw", 0.0), r["short"]) for r in rows
+            },
         }
 
     def _remember_expected(self, rows, now) -> None:
@@ -4121,6 +4255,7 @@ class BatteryCoordinator:
                 "soc": round((floor + energy) / total * 100.0, 1),
                 "given": given,
                 "short": short,
+                "draw": draw,
             })
         return {"slots": out, "capacity": total}
 
