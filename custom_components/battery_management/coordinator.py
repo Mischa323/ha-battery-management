@@ -194,6 +194,8 @@ from .const import (
     CONF_SOLAR_FORECAST_TOMORROW_SENSORS,
     SOLAR_REFILL_HOURS,
     SOLAR_REFILL_NOON,
+    ADVICE_KNOBS,
+    ADVICE_MAX_HOURS,
     PAYBACK_MIN_HOURS,
     PAYBACK_RELIABLE_DAYS,
     TRADE_STATE_NOT_DYNAMIC,
@@ -486,6 +488,10 @@ class BatteryCoordinator:
         self.hass = hass
         self.entry = entry
         data = {**entry.data, **entry.options}
+        # Advice from outside lies over five of the owner's settings (see
+        # `_advised`); set first, because those settings are read through it.
+        self._advice: dict | None = None
+        self.ai_advice_live: bool = False
 
         self._grid_sensor: str = data[CONF_GRID_POWER]
         self._units: list[UnitConfig] = [
@@ -874,6 +880,264 @@ class BatteryCoordinator:
         """The per-pack ceiling the fast-charge estimate assumes."""
         return self._unit_ceiling
 
+    # -- advice from outside (3 December) -----------------------------------
+    #
+    # A local language model, run from Home Assistant, may turn five knobs on
+    # a dear day: what a purchase must clear, what a sale must earn, how far
+    # selling may go, the minimum kept for the peak, and the day goal. It does
+    # so through `async_set_advice`, within `ADVICE_KNOBS`, until a time no
+    # more than a day away. The owner's own values are left alone - the
+    # advice lies over them - and while "AI-advies toepassen" is off it lies
+    # over nothing: it is shown and traced, and that is all (shadow). Every
+    # decision is still the algorithm's; only its inputs move.
+
+    #: knob -> the attribute that holds the owner's own value
+    _ADVICE_OWN = {
+        "price_margin": "_own_price_margin",
+        "trade_margin": "_own_trade_margin",
+        "sell_floor": "_own_sell_floor",
+        "minimum_charge": "_own_buy_ceiling_min",
+        "day_goal": "_own_day_goal_kwh",
+    }
+
+    @staticmethod
+    def _advice_until(advice: dict | None) -> datetime | None:
+        try:
+            until = datetime.fromisoformat(str((advice or {}).get("until")))
+        except ValueError:
+            return None
+        return until if until.tzinfo is not None else None
+
+    def _advice_current(self) -> dict | None:
+        """The advice that holds right now, or None."""
+        until = self._advice_until(self._advice)
+        if until is None or dt_util.utcnow() >= until:
+            return None
+        return self._advice
+
+    def _advised(self, knob: str, own: float) -> float:
+        """The owner's value, or the advice lying over it while it is live."""
+        if not self.ai_advice_live or not self._advice:
+            return own
+        advice = self._advice_current()
+        value = (advice or {}).get("values", {}).get(knob)
+        return own if value is None else float(value)
+
+    @property
+    def _price_margin(self) -> float:
+        return self._advised("price_margin", self._own_price_margin)
+
+    @_price_margin.setter
+    def _price_margin(self, value: float) -> None:
+        self._own_price_margin = float(value)
+
+    @property
+    def _trade_margin(self) -> float:
+        return self._advised("trade_margin", self._own_trade_margin)
+
+    @_trade_margin.setter
+    def _trade_margin(self, value: float) -> None:
+        self._own_trade_margin = float(value)
+
+    @property
+    def sell_floor(self) -> float:
+        return self._advised("sell_floor", self._own_sell_floor)
+
+    @sell_floor.setter
+    def sell_floor(self, value: float) -> None:
+        self._own_sell_floor = float(value)
+
+    @property
+    def buy_ceiling_min(self) -> float:
+        return self._advised("minimum_charge", self._own_buy_ceiling_min)
+
+    @buy_ceiling_min.setter
+    def buy_ceiling_min(self, value: float) -> None:
+        self._own_buy_ceiling_min = float(value)
+
+    @property
+    def day_goal_kwh(self) -> float:
+        return self._advised("day_goal", self._own_day_goal_kwh)
+
+    @day_goal_kwh.setter
+    def day_goal_kwh(self, value: float) -> None:
+        self._own_day_goal_kwh = float(value)
+
+    def own_value(self, knob: str) -> float:
+        """What the owner set this knob to, whatever an advice says."""
+        return float(getattr(self, self._ADVICE_OWN[knob]))
+
+    def effective_value(self, knob: str) -> float:
+        """What the algorithm works with now."""
+        return self._advised(knob, self.own_value(knob))
+
+    def _expire_advice(self) -> bool:
+        """Let an advice go once its time is up. True when one went."""
+        if self._advice is None or self._advice_current() is not None:
+            return False
+        _LOGGER.info("advice from %s expired", self._advice.get("source"))
+        self._advice = None
+        return True
+
+    async def async_set_advice(
+        self,
+        values: dict,
+        *,
+        reason: str,
+        until: datetime | None = None,
+        source: str = "ai",
+    ) -> dict:
+        """Lay an advice over the owner's settings, within bounds, until it expires.
+
+        Replaces any advice before it - the newest word is the advice. Unknown
+        knobs and values outside `ADVICE_KNOBS` are refused, not clamped: a
+        model that asks for a sell floor of 5 % has misunderstood something,
+        and quietly making it 20 % would hide that.
+        """
+        clean: dict[str, float] = {}
+        for knob, value in (values or {}).items():
+            if value is None:
+                continue
+            if knob not in ADVICE_KNOBS:
+                raise ValueError(f"unknown knob {knob!r}")
+            low, high = ADVICE_KNOBS[knob]
+            number = float(value)
+            if not low <= number <= high:
+                raise ValueError(f"{knob} {number} is outside {low}-{high}")
+            clean[knob] = number
+        if not clean:
+            raise ValueError("an advice needs at least one knob")
+        now = dt_util.utcnow()
+        if until is None:
+            until = dt_util.start_of_local_day(dt_util.as_local(now) + timedelta(days=1))
+        if until.tzinfo is None:
+            raise ValueError("until needs a time zone")
+        if until <= now:
+            raise ValueError("until is already past")
+        until = min(until, now + timedelta(hours=ADVICE_MAX_HOURS))
+        self._advice = {
+            "values": clean,
+            "until": until.isoformat(),
+            "reason": str(reason or "")[:300],
+            "source": str(source or "ai")[:40],
+            "set_at": now.isoformat(),
+        }
+        _LOGGER.info(
+            "advice from %s (%s) until %s: %s - %s",
+            self._advice["source"],
+            "live" if self.ai_advice_live else "shadow",
+            self._advice["until"],
+            clean,
+            self._advice["reason"],
+        )
+        await self._store.async_save(self._state_to_save())
+        self._notify()
+        if self.enabled:
+            await self._async_tick(dt_util.utcnow())
+        return self.advice_report()
+
+    async def async_clear_advice(self) -> None:
+        """Drop the advice; the owner's own settings hold again."""
+        self._advice = None
+        await self._store.async_save(self._state_to_save())
+        self._notify()
+        if self.enabled:
+            await self._async_tick(dt_util.utcnow())
+
+    async def async_set_ai_advice_live(self, on: bool) -> None:
+        """Apply advice, or only show it (shadow)."""
+        self.ai_advice_live = bool(on)
+        await self._store.async_save(self._state_to_save())
+        self._notify()
+        if self.enabled:
+            await self._async_tick(dt_util.utcnow())
+
+    def advice_report(self) -> dict:
+        """The advice as it stands, beside the owner's values and the bounds."""
+        advice = self._advice_current()
+        if advice is None:
+            state = "none"
+        else:
+            state = "live" if self.ai_advice_live else "shadow"
+        return {
+            "state": state,
+            "apply": self.ai_advice_live,
+            "values": dict(advice["values"]) if advice else {},
+            "reason": advice.get("reason") if advice else None,
+            "source": advice.get("source") if advice else None,
+            "until": advice.get("until") if advice else None,
+            "set_at": advice.get("set_at") if advice else None,
+            "own": {knob: round(self.own_value(knob), 4) for knob in ADVICE_KNOBS},
+            "effective": {knob: round(self.effective_value(knob), 4) for knob in ADVICE_KNOBS},
+            "bounds": {knob: list(bounds) for knob, bounds in ADVICE_KNOBS.items()},
+        }
+
+    def advice_text(self) -> str | None:
+        """One line for the trace: "live sell_floor=60 trade_margin=0.03"."""
+        advice = self._advice_current()
+        if advice is None:
+            return None
+        knobs = " ".join(f"{k}={v:g}" for k, v in advice["values"].items())
+        return f"{'live' if self.ai_advice_live else 'shadow'} {knobs}"
+
+    def ai_context(self) -> dict:
+        """What a language model needs to give advice, worked out already.
+
+        A small model is good at reading and poor at arithmetic, so it gets
+        conclusions rather than raw rows: the hours ahead with their price and
+        what the plan does in them, when the packs run dry, the knobs with
+        their bounds, and the advice standing.
+        """
+        now = dt_util.utcnow()
+        plan = self.plan()
+        local_now = dt_util.as_local(now)
+        hours: dict[str, dict] = {}
+        for row in plan.get("hours") or []:
+            if row.get("past"):
+                continue
+            start = dt_util.as_local(datetime.fromisoformat(row["start"]))
+            if start - local_now > timedelta(hours=36):
+                continue
+            key = start.strftime("%Y-%m-%d %H:00")
+            hour = hours.setdefault(key, {
+                "day": "today" if start.date() == local_now.date() else "tomorrow",
+                "hour": start.strftime("%H:00"),
+                "prices": [], "roles": [],
+                "buy": False, "sell": False, "hold": False,
+            })
+            hour["prices"].append(float(row["price"]))
+            hour["roles"].append(row.get("role") or "normal")
+            for flag in ("buy", "sell", "hold"):
+                hour[flag] = hour[flag] or bool(row.get(flag))
+        rows = []
+        for hour in hours.values():
+            prices = hour.pop("prices")
+            roles = hour.pop("roles")
+            hour["price"] = round(sum(prices) / len(prices), 3)
+            hour["role"] = max(set(roles), key=roles.count)
+            rows.append(hour)
+        forecast = plan.get("forecast") or {}
+        current = self.current_price() or {}
+        return {
+            "now": local_now.strftime("%Y-%m-%d %H:%M"),
+            "price_now": current.get("price"),
+            "price_role_now": current.get("role"),
+            "soc_pct": self.actual_soc(),
+            "capacity_kwh": self.usable_capacity_kwh(),
+            "mode": self.mode,
+            "trade_mode": self.trade_mode,
+            "dry_run": self.dry_run,
+            "solar_remaining_kwh": self.solar_remaining(),
+            "empty_at": (
+                dt_util.as_local(datetime.fromisoformat(forecast["empty_at"])).strftime("%H:%M")
+                if forecast.get("empty_at") else None
+            ),
+            "short_kwh": forecast.get("short_kwh"),
+            "day_goal_done_kwh": round(self.goal_done_kwh(), 2),
+            "hours": rows,
+            "knobs": self.advice_report(),
+        }
+
     @property
     def units(self) -> list[UnitConfig]:
         """The configured units, in wizard order (the per-unit entities' order)."""
@@ -915,10 +1179,11 @@ class BatteryCoordinator:
             "enabled": self.enabled,
             "setpoint": self.setpoint,
             "soc_reserve": self.soc_reserve,
-            "buy_ceiling_min": self.buy_ceiling_min,
+            # the owner's own values - an advice lying over them is saved apart
+            "buy_ceiling_min": self._own_buy_ceiling_min,
             "buy_ceiling_max": self.buy_ceiling_max,
             "trade_mode": self.trade_mode,
-            "sell_floor": self.sell_floor,
+            "sell_floor": self._own_sell_floor,
             "dry_run": self.dry_run,
             "mode": self.mode,
             "recovering": dict(self.recovering),
@@ -964,8 +1229,10 @@ class BatteryCoordinator:
             "rt_day": self._rt_day,
             "round_trip_history": dict(self.round_trip_history),
             "goal_day": dict(self._goal_day),
-            "day_goal_kwh": self.day_goal_kwh,
+            "day_goal_kwh": self._own_day_goal_kwh,
             "fill_lot": dict(self._fill_lot),
+            "advice": dict(self._advice) if self._advice else None,
+            "ai_advice_live": self.ai_advice_live,
             "expected_log": dict(self.expected_log),
             "saved_at": time.time(),
         }
@@ -5590,6 +5857,11 @@ class BatteryCoordinator:
             }
         if stored.get("day_goal_kwh") is not None:
             self.day_goal_kwh = max(0.0, float(stored["day_goal_kwh"]))
+        self.ai_advice_live = bool(stored.get("ai_advice_live", False))
+        advice = stored.get("advice")
+        if isinstance(advice, dict) and isinstance(advice.get("values"), dict):
+            self._advice = advice
+            self._expire_advice()
         for key, soc in (stored.get("expected_log") or {}).items():
             if soc is not None:
                 self.expected_log[str(key)] = float(soc)
@@ -6065,6 +6337,8 @@ class BatteryCoordinator:
             "plan_sell": plan.get("sell"),
             # kept for the coming peak, and when the forecast runs dry
             "plan_hold": plan.get("hold"),
+            # advice from outside, and whether it is applied (see `_advised`)
+            "advice": self.advice_text(),
             "forecast_empty_at": _local_time(plan["empty_at"]) if plan.get("empty_at") else None,
         }
 
@@ -6806,6 +7080,11 @@ class BatteryCoordinator:
 
     # -- the control tick ----------------------------------------------------
     async def _async_tick(self, _now) -> None:
+        # an advice past its time goes first - also on a tick that stops early
+        # for a stale meter, which would otherwise keep it on show
+        if self._expire_advice():
+            self._save_state()
+            self._notify()
         with self._fill_memo_scope():
             await self._tick(_now)
             try:

@@ -112,7 +112,8 @@ class BuyCeilingMinNumber(_CeilingNumber):
 
     @property
     def native_value(self) -> float:
-        return self.coordinator.buy_ceiling_min
+        # the owner's own value; an advice lying over it is on its own sensor
+        return self.coordinator.own_value("minimum_charge")
 
     async def async_set_native_value(self, value: float) -> None:
         await self.coordinator.async_set_buy_ceiling(low=value)
@@ -152,7 +153,7 @@ class SellFloorNumber(_CeilingNumber):
 
     @property
     def native_value(self) -> float:
-        return self.coordinator.sell_floor
+        return self.coordinator.own_value("sell_floor")
 
     async def async_set_native_value(self, value: float) -> None:
         await self.coordinator.async_set_sell_floor(value)
@@ -198,7 +199,7 @@ class DayGoalNumber(NumberEntity):
 
     @property
     def native_value(self) -> float:
-        return self.coordinator.day_goal_kwh
+        return self.coordinator.own_value("day_goal")
 
     async def async_set_native_value(self, value: float) -> None:
         await self.coordinator.async_set_day_goal(value)

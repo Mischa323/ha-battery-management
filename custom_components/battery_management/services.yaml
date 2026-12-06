@@ -52,3 +52,97 @@ stop_fast_charge:
       selector:
         config_entry:
           integration: battery_management
+
+get_context:
+  name: Get context for advice
+  description: >-
+    What a language model needs to advise on: the hours ahead with their
+    price and what the plan does in them, when the packs run dry, and the
+    five knobs with their own and effective values and their bounds. Worked
+    out already, so the model reads conclusions rather than doing sums.
+  fields:
+    config_entry_id:
+      name: Coordinator
+      description: Which coordinator to read. Leave empty to read all of them.
+      required: false
+      selector:
+        config_entry:
+          integration: battery_management
+
+set_advice:
+  name: Set advice
+  description: >-
+    Lay an advice over up to five settings until a time at most a day away
+    (midnight if left out). The owner's own values stay as they are. While
+    "AI advice applied" is off the advice is only shown and traced (shadow);
+    while on, the algorithm works with it. Values outside the bounds are
+    refused. A new advice replaces the one before.
+  fields:
+    config_entry_id:
+      name: Coordinator
+      description: Which coordinator to advise. Leave empty to advise all of them.
+      required: false
+      selector:
+        config_entry:
+          integration: battery_management
+    price_margin:
+      name: Price margin
+      description: EUR per kWh a purchase must clear (0 - 0.10).
+      required: false
+      selector:
+        number: {min: 0, max: 0.1, step: 0.005, unit_of_measurement: EUR/kWh, mode: box}
+    trade_margin:
+      name: Minimum profit when selling
+      description: EUR per kWh a sale must earn (0 - 0.20).
+      required: false
+      selector:
+        number: {min: 0, max: 0.2, step: 0.005, unit_of_measurement: EUR/kWh, mode: box}
+    sell_floor:
+      name: Sell floor
+      description: How far selling may empty the packs (20 - 100 %).
+      required: false
+      selector:
+        number: {min: 20, max: 100, step: 1, unit_of_measurement: "%", mode: box}
+    minimum_charge:
+      name: Minimum charge
+      description: What is kept for the peak (0 - 80 %).
+      required: false
+      selector:
+        number: {min: 0, max: 80, step: 1, unit_of_measurement: "%", mode: box}
+    day_goal:
+      name: Day goal
+      description: kWh into the packs today (0 - 60).
+      required: false
+      selector:
+        number: {min: 0, max: 60, step: 0.5, unit_of_measurement: kWh, mode: box}
+    until:
+      name: Until
+      description: When the advice ends. Midnight if left out; never more than 24 hours.
+      required: false
+      selector:
+        datetime:
+    reason:
+      name: Reason
+      description: Why, in a sentence. Shown on the sensor and in the trace.
+      required: true
+      example: Morgen is de avondpiek 0.95; meer bewaren voor die piek.
+      selector:
+        text:
+    source:
+      name: Source
+      description: Who advises, for the trace. "ai" if left out.
+      required: false
+      selector:
+        text:
+
+clear_advice:
+  name: Clear advice
+  description: Drop the advice; the owner's own settings hold again.
+  fields:
+    config_entry_id:
+      name: Coordinator
+      description: Which coordinator to act on. Leave empty to act on all of them.
+      required: false
+      selector:
+        config_entry:
+          integration: battery_management

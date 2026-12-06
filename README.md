@@ -426,6 +426,13 @@ Settings → Automations & scenes → Blueprints → Import blueprint:
   Re-syncs after a restart, so a window that began while HA was down still applies.
 - [`mode_between_times.yaml`](blueprints/automation/battery_management/mode_between_times.yaml)
   — one start and end time with optional weekdays; no helper to create.
+- [`ai_advice.yaml`](blueprints/automation/battery_management/ai_advice.yaml)
+  — every hour, ask a local language model whether today calls for turning a
+  knob, and pass its answer to `set_advice` (see *Advice from a local language
+  model*).
+- [`ai_airco_steward.yaml`](blueprints/automation/battery_management/ai_airco_steward.yaml)
+  — when nobody is home and power is dear, the model proposes airconditioners to
+  switch off; your phone asks first, and they come back by themselves.
 - [`be_full_by_time.yaml`](blueprints/automation/battery_management/be_full_by_time.yaml)
   — start a fast charge late enough to be efficient and early enough to finish.
   Needs **Minutes from empty to full** filled in under Configure → Control
@@ -1808,6 +1815,57 @@ back to normal grid-zero regulation rather than freezing the packs on the last
 instruction — they have no watchdog of their own. Home Assistant raises a repair
 issue explaining what is missing, and clears it once a plan arrives.
 
+## Advice from a local language model
+
+A language model running on your own hardware (Ollama, through Home
+Assistant's Ollama integration and its AI Task) may help on dear days. It
+reads what the algorithm knows and knows things the algorithm does not:
+guests, a cold snap, a car to charge. It cannot steer the packs. It may turn
+five knobs, within bounds, until a time no more than a day away. Every
+decision every 15 seconds is still the algorithm's; only its inputs move.
+
+| Knob (`set_advice` field) | Bounds | What it is |
+| --- | --- | --- |
+| `price_margin` | 0 – 0.10 EUR/kWh | what a purchase must clear |
+| `trade_margin` | 0 – 0.20 EUR/kWh | what a sale must earn |
+| `sell_floor` | 20 – 100 % | how far selling may empty the packs |
+| `minimum_charge` | 0 – 80 % | what is kept for the peak (*Minimum charge*) |
+| `day_goal` | 0 – 60 kWh | the day goal |
+
+- **Your own values stay.** The sliders keep showing what you set. An advice
+  lies over them, and is saved apart from them.
+- **Shadow first.** The **AI advice applied** switch is off by default. Then an
+  advice is only shown on the **AI advice** sensor (`shadow`) and written to
+  the trace's `advice` column. Switched on, the algorithm works with it
+  (`live`).
+- **It ends.** At midnight unless it says otherwise, never more than 24 hours
+  on. A new advice replaces the last; `clear_advice` drops it.
+- **Out of bounds is refused, not clamped.** A model asking for a sell floor of
+  5 % has misunderstood something, and quietly making it 20 % would hide that.
+- **`get_context`** hands the model conclusions rather than rows. That covers
+  the hours ahead with their price and what the plan does in them, when the
+  packs run dry, today's goal, and the knobs with their own and effective
+  values and bounds. A small model reads well and adds up badly.
+
+**Setting it up.** Add Home Assistant's own **Ollama** integration, pointed at
+the server that runs it. A 14B model fits a 12 GB card, e.g.
+`qwen2.5:14b-instruct`. Ollama's integration provides an **AI Task** entity.
+Then import two blueprints:
+
+- **AI adviser** (`ai_advice.yaml`). Every hour at :05, and at 13:35 once
+  tomorrow's prices are in, it hands the model the context and any extra
+  entities you choose: a weather forecast, a calendar, the car. It asks for an
+  answer in a fixed shape and passes it to `set_advice`. "No reason today"
+  clears an advice the model set before. Leave **AI advice applied** off for a
+  while and watch the AI advice sensor: that is shadow.
+- **AI airco steward** (`ai_airco_steward.yaml`). Every quarter hour, when none
+  of the residents is home and the price is above your threshold, it offers the
+  model the airconditioners that are on. An airco in a room already outside
+  your comfort bounds is not offered. The model proposes which to switch off,
+  and your phone asks **"Airco uitzetten?"** with *Ja* and *Nee*. Only after
+  *Ja* is a snapshot taken and the airco switched off. The snapshot is restored
+  as soon as someone comes home or the price drops under the threshold.
+
 ## Services
 
 | Service | What it does |
@@ -1815,6 +1873,9 @@ issue explaining what is missing, and clears it once a plan arrives.
 | `battery_management.set_setpoint` | Force the integrator's setpoint (+ discharge, − charge). The next tick clamps it to what the packs can deliver and regulation carries on. |
 | `battery_management.start_fast_charge` | Charge every unit at full power to its limit, then switch off by itself. |
 | `battery_management.stop_fast_charge` | End fast charging. |
+| `battery_management.get_context` | What a language model needs to advise on, as a response (see *Advice from a local language model*). |
+| `battery_management.set_advice` | Lay an advice over up to five knobs, within bounds, until it expires. Responds with the advice as it stands. |
+| `battery_management.clear_advice` | Drop the advice; your own settings hold again. |
 
 Each takes an optional `config_entry_id`; leave it out to act on every
 coordinator.

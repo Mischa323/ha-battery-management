@@ -431,6 +431,14 @@
           "would_sell": "Would sell (shadow)",
           "waiting": "Waiting for a peak that pays"
         }
+      },
+      "ai_advice": {
+        "name": "AI advice",
+        "state": {
+          "none": "None",
+          "shadow": "Shadow (shown, not applied)",
+          "live": "Applied"
+        }
       }
     },
     "select": {
@@ -469,6 +477,9 @@
       },
       "feed_big_loads": {
         "name": "Packs feed big consumers"
+      },
+      "ai_advice": {
+        "name": "AI advice applied"
       }
     },
     "number": {

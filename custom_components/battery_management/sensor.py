@@ -67,6 +67,7 @@ async def async_setup_entry(
             PaybackSensor(coordinator, entry),
             BaseLoadSensor(coordinator, entry),
             TradeStatusSensor(coordinator, entry),
+            AiAdviceSensor(coordinator, entry),
         ]
         + [
             entity
@@ -890,6 +891,34 @@ class TradeStatusSensor(_BaseSensor):
     @property
     def extra_state_attributes(self) -> dict:
         return self.coordinator.trade_attributes()
+
+
+class AiAdviceSensor(_BaseSensor):
+    """The advice standing, from a language model or anyone else (3 December).
+
+    `none`, `shadow` (shown and traced, not applied) or `live`. The attributes
+    carry what it advises, why, until when, and beside it the owner's own
+    values, the values the algorithm works with, and the bounds.
+    """
+
+    _attr_translation_key = "ai_advice"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["none", "shadow", "live"]
+    _attr_icon = "mdi:robot-outline"
+
+    def __init__(self, coordinator, entry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_ai_advice"
+
+    @property
+    def native_value(self) -> str:
+        return self.coordinator.advice_report()["state"]
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        report = self.coordinator.advice_report()
+        report.pop("state", None)
+        return report
 
 
 class UnitTargetSensor(_BaseSensor):
