@@ -1244,7 +1244,12 @@ class BatteryManagementOptionsFlow(OptionsFlow):
             step_id="ai_server",
             data_schema=_ai_server_schema(provider, shown),
             errors=errors,
-            description_placeholders={"error": self._ai_error},
+            # hassfest allows no URLs in the translations themselves
+            description_placeholders={
+                "error": self._ai_error,
+                "ollama_example": "http://192.168.1.50:11434",
+                "openai_example": DEFAULT_OPENAI_URL,
+            },
         )
 
     async def async_step_ai_key(

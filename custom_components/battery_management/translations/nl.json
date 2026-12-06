@@ -333,13 +333,13 @@
       },
       "ai_server": {
         "title": "Adres van de server",
-        "description": "Het adres van de server, bijvoorbeeld `http://192.168.1.50:11434` voor Ollama of `https://api.openai.com/v1` voor OpenAI. Ollama moet luisteren op het netwerk: zet `OLLAMA_HOST=0.0.0.0:11434` in zijn service.",
+        "description": "Het adres van de server, bijvoorbeeld `{ollama_example}` voor Ollama of `{openai_example}` voor OpenAI. Ollama moet luisteren op het netwerk: zet `OLLAMA_HOST=0.0.0.0:11434` in zijn service.",
         "data": {
           "ai_url": "Adres",
           "ai_api_key": "API-sleutel"
         },
         "data_description": {
-          "ai_url": "Met http:// of https:// ervoor. Voor OpenAI-compatibele servers tot en met `/v1`.",
+          "ai_url": "Met het protocol (http of https) ervoor. Voor OpenAI-compatibele servers tot en met `/v1`.",
           "ai_api_key": "Alleen als de server erom vraagt. Leeg laten houdt de sleutel die er al staat."
         }
       },

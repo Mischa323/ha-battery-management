@@ -271,3 +271,20 @@ def test_selector_options_are_valid_translation_keys(path):
     for name, selector in load(path).get("selector", {}).items():
         for option in selector.get("options", {}):
             assert key.match(option), f"selector.{name}.options.{option}"
+
+
+@pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
+def test_no_urls_in_the_strings(path):
+    """hassfest refuses a URL in a translation: it has to come in through a
+    description placeholder. A Ollama example address cost a CI round trip on
+    6 December."""
+    url = re.compile(r"\bhttps?://\S+")
+
+    def walk(node, where):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                walk(value, f"{where}.{key}")
+        elif isinstance(node, str):
+            assert not url.search(node), f"{where}: {node}"
+
+    walk(load(path), path.name)
