@@ -876,7 +876,8 @@ capped — that would be throwing sun away.
 | **Payback time** | In how many years the packs pay for themselves on a dynamic contract **without** saldering: purchase price ÷ the yearly saving on that footing. The attributes add the same with saldering, `years_to_go` from today (saldering at its rate until it ends, then without, less what is already saved), the yearly savings and `counted_days`. `reliable` turns true after 30 counted days. Shows no value (unknown) until there is a purchase price and a day counted; the attributes stay, so the card can say which of the two it is waiting for. | never |
 | **Standby load** | What the house draws while everyone sleeps, in W: last night's lowest five minutes between 01:00 and 05:00, meter plus packs. The attributes add when that was (`lowest_at`), the `night_average_w`, the `average_7_nights_w`, what it comes to in a year (`per_year_kwh`), `tonight_lowest_w` while the night is being measured, and the last 30 nights in `history`. See [Standby load](#standby-load-sluipverbruik). | never (unknown until the first night) |
 | **Smart trading status** | `selling`, `would_sell` (shadow), `waiting`, `off` or `not_dynamic`. The attributes carry the three prices it weighed — `export_value_eur_kwh`, `refill_eur_kwh`, `wear_eur_kwh` — the `margin_eur_kwh` they come to, and `why` it is not selling. | never |
-| **AI assistant** | `off`, `ready`, `busy`, `downloading` (Ollama fetching the model) or `error`. The attributes carry the `provider` and `model`, whether the `adviser` and `airco` steward are on, `last_asked`, `last_reason`, `last_error`, `download_progress`, and what the airco steward is asking (`airco_question`) or has switched off (`airco_off`). See [Advice from a local language model](#advice-from-a-local-language-model). | never |
+| **AI assistant** | `off`, `ready`, `busy`, `downloading` (Ollama fetching the model) or `error`. The attributes carry the `provider` and `model`, whether the `adviser` and `airco` steward are on, `last_asked`, `last_reason`, `last_answer`, `last_dropped` (what the checks left out, and why), `last_duration_s`, `last_error`, `download_progress`, and what the airco steward is asking (`airco_question`) or has switched off (`airco_off`). See [Advice from a local language model](#advice-from-a-local-language-model). | never |
+| **AI house profile** | When the house's patterns were last worked out. The attributes are what the model reads: `presence` (when somebody is home, in words, and `presence_shared`), `airco` (running hours against the outdoor temperature), the hour-by-hour figures behind them, and the `diary` of the last seven days. | until the first night |
 | **Expected charge** | The charge the forecast expected for now, three hours before — its history is the expected line, to set beside the packs' own charge. Attributes: `actual_soc`, `deviation` (points above or below), `lead_hours`. | nothing taken down for now yet (unknown) |
 | **Plan** | Today's cheap and dear hours with their prices, plus the numbers the ceiling was computed from, all in attributes. The series (`hours`, `forecast`, `cheap_hours`, `dear_hours`) are kept out of the recorder: two days of quarters is some 50 kB, and it takes 16. Its `hours` attribute is the whole series, each slot carrying the `role` it belongs to — `cheap`, `dear` or `normal` — which is what the card's chart is drawn from. | never |
 | **Fuse headroom** | Amps still available on **the busiest single leg** — not a total, and not per leg. It is the one that would trip first; `tightest_phase` in the attributes says which. Measured against the usable limit (the fuse less your margin), so the margin is still there underneath. Per-leg detail — `amps` through the fuse, `amps_without_us`, headroom, and which packs sit on it — is in the attributes. | no per-phase sensors configured |
@@ -1882,6 +1883,54 @@ decision every 15 seconds is still the algorithm's; only its inputs move.
 The **AI assistant** sensor says `off`, `ready`, `busy`, `downloading` or
 `error`, with the provider, the model, what it last answered and why, the
 last error, and what the airco steward asked and switched off.
+
+**The algorithm checks the model.** The first real advice (6 December, 20:44)
+wanted to "buy more in the cheap hours", and to do so raised the purchase
+margin - which buys *less* - and the day goal, on a night where buying at 0.39
+to save 0.41 loses money through the round trip. It also expired at 02:43,
+before the cheap hours began. So now:
+
+- the model also says what it wants (`intents`: buy more or less, hold more or
+  less, sell more or less), and a knob turned the other way is dropped;
+- buying more is dropped when the context says buying to store does not pay,
+  and holding more when there are no dear hours to hold for;
+- an advice about buying lasts at least through the cheap stretch it is about,
+  one about holding or selling through the dear stretch (never beyond 24 h);
+- a knob set to the owner's own value is no advice and is left out.
+
+What was dropped, and why, is on the **AI assistant** sensor (`last_dropped`)
+and in the logbook. The context it reads now says, per hour, what the house is
+expected to use and what the packs cannot give (`house_kwh`, `short_kwh`), the
+shortfall split by price role (`short_kwh_by_role`), the cheap and dear
+stretches (`windows`), and whether buying to store pays, in a sentence
+(`buying.says`), worked out from the measured round trip and the wear.
+
+**The AI logbook.** Every question and every answer is kept, one JSON line each,
+in `config/battery_management_ai/YYYY-MM-DD.jsonl`, for as long as the trace
+files: when, which job (advice, airco), provider and model, how long it took,
+the whole question, the whole answer, and what was done with it (`advice`,
+`no_advice`, `refused`, `error`, and for the airco `asked_phone`, `ja`, `nee`,
+`no_answer`, `switched_off`, `restored`) with what was dropped and why.
+
+**What it learns from the house.** A language model does not learn from data
+the way a person does; it reads a summary. Every night at 04:20 (and shortly
+after a start) Battery Management works out from Home Assistant's own history
+of the last 28 days:
+
+- when somebody is home, per hour, weekdays and weekends apart, from the
+  residents (or every person when none are chosen);
+- how long the airco runs a day, and how much of that in the evening, per band
+  of outdoor temperature (from the airco's and the **Outdoor temperature**
+  sensor's history - empty, it looks for an "outdoor" or "buiten" sensor among
+  the extra information);
+- a diary, minute by minute: what came from the grid in the cheap, normal and
+  dear hours, how full the packs were when the dear hours began, and how low
+  they got - beside what was advised that day, so the model can see whether
+  its advice was needed.
+
+The **AI house profile** sensor shows it all. The presence pattern goes along
+with Ollama by default, where it stays at home; to Claude, OpenAI or another
+cloud provider only when **Send the presence pattern along** is switched on.
 
 Use either this or the blueprints below, not both: two advisers would
 overrule each other every hour.

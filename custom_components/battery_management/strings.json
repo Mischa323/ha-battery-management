@@ -375,18 +375,22 @@
       },
       "ai_adviser": {
         "title": "Adviser",
-        "description": "The adviser may turn five settings, within fixed bounds and for at most 24 hours: the purchase margin, the minimum sale profit, how far selling may go, the minimum charge and the day goal. While **AI advice applied** is off, the advice is only shown (shadow).",
+        "description": "The adviser may turn five settings, within fixed bounds and for at most 24 hours: the purchase margin, the minimum sale profit, how far selling may go, the minimum charge and the day goal. While **AI advice applied** is off, the advice is only shown (shadow). It also learns from Home Assistant's history: when somebody is home, how long the airco runs at which outdoor temperature, and what its earlier advice came to. The **AI house profile** sensor shows it.",
         "data": {
           "ai_adviser": "Adviser on",
           "ai_schedule": "How often",
           "ai_extra_entities": "Extra information",
-          "ai_note": "About the house"
+          "ai_note": "About the house",
+          "ai_outdoor_sensor": "Outdoor temperature",
+          "ai_share_patterns": "Send the presence pattern along"
         },
         "data_description": {
           "ai_adviser": "Asks the model for advice and passes it to the knobs. The **Ask AI advice now** button tries it straight away.",
           "ai_schedule": "Every hour gives the best advice. Twice a day (06:05 and 13:35, once tomorrow's prices are in) is easier on a paid API.",
           "ai_extra_entities": "Entities the model may take into account: an outdoor temperature, the weather forecast, a calendar, the car. Their unit comes along, a weather entity brings the forecast for the coming days and a calendar its event. May be empty.",
-          "ai_note": "What the model should always know, in a few sentences. For example: two people, airco's for heating, working from home on Mondays."
+          "ai_note": "What the model should always know, in a few sentences. For example: two people, airco's for heating, working from home on Mondays.",
+          "ai_outdoor_sensor": "A sensor with the outdoor temperature, which the airco's running hours are learned against. Empty, it looks for an 'outdoor' or 'buiten' sensor among the extra information.",
+          "ai_share_patterns": "When somebody is home, from the residents' history. With Ollama that stays at home and is on by default; with Claude or another cloud provider it goes to that provider, so it is off there by default."
         }
       },
       "ai_airco": {
@@ -555,6 +559,9 @@
           "downloading": "Downloading model",
           "error": "Error"
         }
+      },
+      "ai_profile": {
+        "name": "AI house profile"
       }
     },
     "select": {

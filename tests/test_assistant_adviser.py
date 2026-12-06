@@ -65,7 +65,8 @@ def assistant(system, provider, **options) -> Assistant:
 
 async def test_what_the_model_turns_becomes_the_advice(trading):
     system = trading()
-    provider = Answers({"advise": True, "reason": "Morgen een piek van 0.97", "hours": 30,
+    provider = Answers({"advise": True, "intents": ["minder_verkopen"],
+                        "reason": "Morgen een piek van 0.97", "hours": 30,
                         **knobs(sell_floor=70)})
     helper = assistant(system, provider)
 
@@ -106,7 +107,8 @@ async def test_it_is_asked_with_the_context_the_algorithm_worked_out(trading):
 async def test_no_reason_today_takes_back_its_own_advice(trading):
     system = trading()
     provider = Answers(
-        {"advise": True, "reason": "piek", "hours": 6, **knobs(day_goal=25)},
+        {"advise": True, "intents": ["meer_inkopen"], "reason": "piek", "hours": 6,
+         **knobs(day_goal=25)},
         {"advise": False, "reason": "Een gewone dag", "hours": None, **knobs()},
     )
     helper = assistant(system, provider)
@@ -132,8 +134,10 @@ async def test_it_leaves_an_advice_somebody_else_gave(trading):
 async def test_out_of_bounds_is_refused_and_the_last_advice_stands(trading):
     system = trading()
     provider = Answers(
-        {"advise": True, "reason": "goed", "hours": 6, **knobs(sell_floor=70)},
-        {"advise": True, "reason": "fout", "hours": 6, **knobs(sell_floor=5)},
+        {"advise": True, "intents": ["minder_verkopen"], "reason": "goed", "hours": 6,
+         **knobs(sell_floor=70)},
+        {"advise": True, "intents": ["meer_verkopen"], "reason": "fout", "hours": 6,
+         **knobs(sell_floor=5)},
     )
     helper = assistant(system, provider)
 
@@ -159,7 +163,8 @@ async def test_an_answer_that_is_not_a_number_is_refused(trading):
 async def test_numbers_as_text_and_yes_as_text_still_count(trading):
     """An AI Task returns what its selectors return; a small model writes "70"."""
     system = trading()
-    provider = Answers({"advise": "true", "reason": "piek", "hours": "6", **knobs(sell_floor="70")})
+    provider = Answers({"advise": "true", "intents": "minder_verkopen", "reason": "piek",
+                        "hours": "6", **knobs(sell_floor="70")})
 
     await assistant(system, provider).async_advise()
 
@@ -196,7 +201,8 @@ async def test_applied_it_moves_the_knob(trading):
     system = trading()
     system.coordinator.sell_floor = 50
     await system.coordinator.async_set_ai_advice_live(True)
-    provider = Answers({"advise": True, "reason": "piek", "hours": 4, **knobs(sell_floor=90)})
+    provider = Answers({"advise": True, "intents": ["minder_verkopen"], "reason": "piek",
+                        "hours": 4, **knobs(sell_floor=90)})
 
     await assistant(system, provider).async_advise()
 
@@ -259,7 +265,8 @@ async def test_end_to_end_over_http_the_advice_changes_what_the_packs_do(trading
         request.getfixturevalue("socket_enabled")
 
     fake = FakeServer()
-    fake.answer = {"advise": True, "reason": "Het huis heeft de stroom vanavond zelf nodig",
+    fake.answer = {"advise": True, "intents": ["minder_verkopen"],
+                   "reason": "Het huis heeft de stroom vanavond zelf nodig",
                    "hours": 8, **knobs(sell_floor=100)}
     runner = web.AppRunner(fake.app())
     await runner.setup()

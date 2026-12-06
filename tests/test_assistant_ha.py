@@ -115,6 +115,7 @@ async def test_ollama_is_connected_in_three_screens(hass: HomeAssistant, aioclie
     state = hass.states.get("sensor.battery_management_ai_assistant")
     assert state.state == "ready"
     assert state.attributes["provider"] == "ollama"
+    assert hass.states.get("sensor.battery_management_ai_house_profile") is not None
     assert state.attributes["model"] == "qwen2.5:14b-instruct"
 
 
@@ -351,7 +352,12 @@ class Coordinator:
         self._advice = None
 
     def current_price(self):
-        return {"price": self.price}
+        return {"price": self.price, "role": "dear" if self.price >= 0.5 else "normal"}
+
+    def actual_soc(self):
+        return 70.0
+
+    last_grid_observed = 400.0
 
     def ai_context(self):
         return {"hours": [{"day": "today", "hour": "17:00", "price": self.price, "role": "dear"}]}
@@ -731,7 +737,8 @@ def test_the_ai_task_structures_pass_home_assistants_own_checks():
         return vol.Schema(out, extra=vol.PREVENT_EXTRA)
 
     adviser = schema(ADVISER_FIELDS)
-    adviser({"advise": True, "reason": "piek", "hours": 6, "sell_floor": 70, "trade_margin": 0.03})
+    adviser({"advise": True, "intents": ["minder_verkopen"], "reason": "piek", "hours": 6,
+             "sell_floor": 70, "trade_margin": 0.03})
     adviser({"advise": False, "reason": "gewone dag"})
     airco = schema(airco_fields(["climate.woonkamer", "climate.slaapkamer"]))
     airco({"switch_off": ["climate.woonkamer"], "reason": "duur"})
@@ -787,3 +794,51 @@ async def test_a_weather_entity_brings_the_days_ahead(hass: HomeAssistant, monke
     assert "snowy -3/1 °C" in daily and "cloudy 0/4 °C" in daily
     assert hourly.splitlines()[1].startswith("  verwachting per uur: ")
     assert hourly.count("clear-night") == 2          # 18:00 and 21:00
+
+
+async def test_presence_stays_home_with_a_cloud_provider(hass: HomeAssistant, tmp_path):
+    from custom_components.battery_management.const import CONF_AI_SHARE_PATTERNS
+
+    profile = {"presence_text": "Doordeweeks: 09-17 u meestal niemand thuis.",
+               "airco_text": "Hoe lang de airco aan staat ..."}
+    for provider, options, shared in (
+        ("anthropic", {}, False),
+        ("anthropic", {CONF_AI_SHARE_PATTERNS: True}, True),
+        ("ollama", {}, True),
+        ("ollama", {CONF_AI_SHARE_PATTERNS: False}, False),
+    ):
+        entry = MockConfigEntry(domain=DOMAIN, options={CONF_AI_PROVIDER: provider, **options})
+        helper = Assistant(hass, entry, Coordinator(), logbook_dir=str(tmp_path))
+        helper.profile = profile
+        learned = await helper.async_learned_text()
+        assert ("niemand thuis" in learned) is shared, (provider, options)
+        assert "airco aan staat" in learned
+
+
+async def test_the_diary_is_kept_minute_by_minute(hass: HomeAssistant, steward, freezer):
+    house(hass)
+    Recorder(hass)
+    helper = await steward(Answers(), Coordinator(price=0.95))
+
+    await helper._diary_tick()
+    freezer.tick(timedelta(seconds=60))
+    await helper._diary_tick()
+
+    (day,) = helper.diary.values()
+    assert day["import_kwh"]["dear"] == pytest.approx(400 * 60 / 3_600_000, abs=1e-4)
+    assert day["soc_at_dear"] == 70
+    report = helper.profile_report()
+    assert list(report["diary"].values())[0]["soc_at_dear"] == 70
+
+
+
+async def test_the_airco_question_knows_when_people_come_home(hass: HomeAssistant, steward):
+    house(hass)
+    Recorder(hass)
+    provider = Answers({"switch_off": [], "reason": "kort"})
+    helper = await steward(provider)
+    helper.profile = {"presence_text": "Doordeweeks: 09-17 u meestal niemand thuis."}
+
+    await helper._airco_tick()
+
+    assert "09-17 u meestal niemand thuis" in provider.asked[0]["prompt"]

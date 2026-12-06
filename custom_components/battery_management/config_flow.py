@@ -130,9 +130,11 @@ from .const import (
     CONF_AI_MODEL,
     CONF_AI_NOTE,
     CONF_AI_NOTIFY,
+    CONF_AI_OUTDOOR_SENSOR,
     CONF_AI_PERSONS,
     CONF_AI_PROVIDER,
     CONF_AI_SCHEDULE,
+    CONF_AI_SHARE_PATTERNS,
     CONF_AI_TASK_ENTITY,
     CONF_AI_THRESHOLD,
     CONF_AI_URL,
@@ -687,6 +689,24 @@ def _ai_adviser_schema(defaults: dict) -> vol.Schema:
                 CONF_AI_NOTE,
                 description={"suggested_value": defaults.get(CONF_AI_NOTE)},
             ): selector.TextSelector(selector.TextSelectorConfig(multiline=True)),
+            # what the airco is learned against (6 December)
+            vol.Optional(
+                CONF_AI_OUTDOOR_SENSOR,
+                description={"suggested_value": defaults.get(CONF_AI_OUTDOOR_SENSOR)},
+            ): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor", device_class="temperature")
+            ),
+            # who is home, and when: at home with Ollama it goes along by
+            # default; to a provider in the cloud only when the owner says so
+            vol.Optional(
+                CONF_AI_SHARE_PATTERNS,
+                default=bool(
+                    defaults.get(
+                        CONF_AI_SHARE_PATTERNS,
+                        defaults.get(CONF_AI_PROVIDER) == PROVIDER_OLLAMA,
+                    )
+                ),
+            ): bool,
         }
     )
 
@@ -1355,7 +1375,9 @@ class BatteryManagementOptionsFlow(OptionsFlow):
         self, user_input: dict | None = None
     ) -> ConfigFlowResult:
         if user_input is not None:
-            return self._save(user_input, CONF_AI_EXTRA_ENTITIES, CONF_AI_NOTE)
+            return self._save(
+                user_input, CONF_AI_EXTRA_ENTITIES, CONF_AI_NOTE, CONF_AI_OUTDOOR_SENSOR
+            )
         return self.async_show_form(
             step_id="ai_adviser", data_schema=_ai_adviser_schema(self._ai_defaults())
         )

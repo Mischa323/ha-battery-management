@@ -1,6 +1,8 @@
 """Sensor entities: the control setpoint, the status, and a per-unit target."""
 from __future__ import annotations
 
+from datetime import datetime
+
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
@@ -70,6 +72,7 @@ async def async_setup_entry(
             TradeStatusSensor(coordinator, entry),
             AiAdviceSensor(coordinator, entry),
             AiAssistantSensor(coordinator, entry),
+            AiProfileSensor(coordinator, entry),
         ]
         + [
             entity
@@ -950,6 +953,39 @@ class AiAssistantSensor(_BaseSensor):
     def extra_state_attributes(self) -> dict:
         assistant = self.coordinator.assistant
         return assistant.report() if assistant is not None else {}
+
+
+class AiProfileSensor(_BaseSensor):
+    """What the assistant learned about the house (6 December).
+
+    The state is when the patterns were last worked out; the attributes are
+    what the model reads: when somebody is home, how long the airco runs
+    against the outdoor temperature, and the diary of the days gone by.
+    """
+
+    _attr_translation_key = "ai_profile"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:home-analytics"
+
+    def __init__(self, coordinator, entry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_ai_profile"
+
+    @property
+    def native_value(self):
+        assistant = self.coordinator.assistant
+        updated = (assistant.profile.get("updated") if assistant is not None else None)
+        if not updated:
+            return None
+        try:
+            return datetime.fromisoformat(updated)
+        except ValueError:
+            return None
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        assistant = self.coordinator.assistant
+        return assistant.profile_report() if assistant is not None else {}
 
 
 class UnitTargetSensor(_BaseSensor):
