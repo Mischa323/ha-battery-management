@@ -16,6 +16,7 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
+    ASSISTANT_STATES,
     DOMAIN,
     EXPECTED_LEAD_HOURS,
     PERIOD_DAY,
@@ -68,6 +69,7 @@ async def async_setup_entry(
             BaseLoadSensor(coordinator, entry),
             TradeStatusSensor(coordinator, entry),
             AiAdviceSensor(coordinator, entry),
+            AiAssistantSensor(coordinator, entry),
         ]
         + [
             entity
@@ -919,6 +921,35 @@ class AiAdviceSensor(_BaseSensor):
         report = self.coordinator.advice_report()
         report.pop("state", None)
         return report
+
+
+class AiAssistantSensor(_BaseSensor):
+    """The assistant inside the integration (6 December): who answers and how.
+
+    `off` without a provider, `downloading` while Ollama fetches the model,
+    `busy` while a question is out, `error` when the last one failed, and
+    `ready` otherwise. The attributes say which provider and model, what it
+    may do, what it last answered and why, and what the airco steward did.
+    """
+
+    _attr_translation_key = "ai_assistant"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = list(ASSISTANT_STATES)
+    _attr_icon = "mdi:robot-happy-outline"
+
+    def __init__(self, coordinator, entry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_ai_assistant"
+
+    @property
+    def native_value(self) -> str:
+        assistant = self.coordinator.assistant
+        return assistant.state if assistant is not None else "off"
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        assistant = self.coordinator.assistant
+        return assistant.report() if assistant is not None else {}
 
 
 class UnitTargetSensor(_BaseSensor):

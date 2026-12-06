@@ -737,3 +737,56 @@ ADVICE_KNOBS: dict[str, tuple[float, float]] = {
 }
 #: an advice lasts until midnight unless it says otherwise, and never longer
 ADVICE_MAX_HOURS = 24
+
+
+# -- the assistant: a language model asked from inside (6 December) -----------
+#: Where the answers come from. Ollama and any OpenAI-compatible server
+#: (OpenAI, LM Studio, vLLM, llama.cpp, OpenRouter, Gemini) over their own HTTP
+#: API; Claude through Anthropic's SDK; or any AI Task entity Home Assistant
+#: already has, which covers every provider it has an integration for.
+CONF_AI_PROVIDER = "ai_provider"
+CONF_AI_URL = "ai_url"
+CONF_AI_API_KEY = "ai_api_key"
+CONF_AI_MODEL = "ai_model"
+CONF_AI_TASK_ENTITY = "ai_task_entity"
+CONF_AI_ADVISER = "ai_adviser"
+CONF_AI_SCHEDULE = "ai_schedule"
+CONF_AI_EXTRA_ENTITIES = "ai_extra_entities"
+CONF_AI_NOTE = "ai_note"
+CONF_AI_AIRCO = "ai_airco"
+CONF_AI_CLIMATES = "ai_climates"
+CONF_AI_PERSONS = "ai_persons"
+CONF_AI_NOTIFY = "ai_notify"
+CONF_AI_THRESHOLD = "ai_threshold"
+CONF_AI_MIN_TEMP = "ai_min_temperature"
+CONF_AI_MAX_TEMP = "ai_max_temperature"
+
+PROVIDER_NONE = "none"
+PROVIDER_OLLAMA = "ollama"
+PROVIDER_OPENAI = "openai"
+PROVIDER_ANTHROPIC = "anthropic"
+PROVIDER_AI_TASK = "ai_task"
+PROVIDERS = (
+    PROVIDER_NONE,
+    PROVIDER_OLLAMA,
+    PROVIDER_ANTHROPIC,
+    PROVIDER_OPENAI,
+    PROVIDER_AI_TASK,
+)
+
+#: a 14B model fits a 12 GB card and reads Dutch well
+DEFAULT_OLLAMA_MODEL = "qwen2.5:14b-instruct"
+DEFAULT_OLLAMA_URL = "http://192.168.1.2:11434"
+DEFAULT_OPENAI_URL = "https://api.openai.com/v1"
+DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5"
+
+SCHEDULE_HOURLY = "hourly"     # every hour at :05, and at 13:35
+SCHEDULE_TWICE = "twice"       # 06:05 and 13:35: tomorrow's prices, and the day
+SCHEDULES = (SCHEDULE_HOURLY, SCHEDULE_TWICE)
+
+DEFAULT_AI_THRESHOLD = 0.50    # EUR/kWh from which the airco question is asked
+DEFAULT_AI_MIN_TEMP = 16.0     # a room colder than this keeps its airco
+DEFAULT_AI_MAX_TEMP = 28.0     # and so does one warmer than this
+
+#: the states of the assistant sensor
+ASSISTANT_STATES = ("off", "ready", "busy", "downloading", "error")

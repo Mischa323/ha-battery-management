@@ -7,3 +7,10 @@ pytest-asyncio>=0.24
 # a genuine dependency of the integration (service + config-flow schemas), and
 # pure Python, so it installs anywhere - stubbing it would prove nothing
 voluptuous>=0.13
+
+# the assistant (6 December): its HTTP providers are tested against a real
+# server on 127.0.0.1, and Claude through the SDK it actually uses. Both are
+# optional - the tests skip without them - and neither is a requirement of the
+# integration itself: the SDK is installed only when Claude is chosen.
+aiohttp>=3.9
+anthropic>=0.75.0

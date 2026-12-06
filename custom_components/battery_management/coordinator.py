@@ -872,6 +872,8 @@ class BatteryCoordinator:
         self.prices_error: str | None = None
         # entities subscribe to this to refresh
         self._listeners: list = []
+        #: the AI assistant (6 December), set by the integration once it runs
+        self.assistant = None
         # survives restarts and option changes (both of which reload the entry)
         self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
 

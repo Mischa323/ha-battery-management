@@ -213,6 +213,13 @@ SCHEMAS = {
     "_phases_schema": "phases",
     "_price_entity_schema": "price_entity",
     "_shadow_schema": "shadow",
+    "_ai_connection_schema": "ai_connection",
+    "_ai_server_schema": "ai_server",
+    "_ai_key_schema": "ai_key",
+    "_ai_model_schema": "ai_model",
+    "_ai_task_schema": "ai_task",
+    "_ai_adviser_schema": "ai_adviser",
+    "_ai_airco_schema": "ai_airco",
 }
 
 
