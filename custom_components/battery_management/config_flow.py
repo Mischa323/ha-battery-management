@@ -1,6 +1,7 @@
 """Config flow for Battery Management."""
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import voluptuous as vol
@@ -118,7 +119,40 @@ from .const import (
     DEVICE_MODE_THIRD_PARTY,
     DOMAIN,
 )
+from .const import (
+    CONF_AI_ADVISER,
+    CONF_AI_AIRCO,
+    CONF_AI_API_KEY,
+    CONF_AI_CLIMATES,
+    CONF_AI_EXTRA_ENTITIES,
+    CONF_AI_MAX_TEMP,
+    CONF_AI_MIN_TEMP,
+    CONF_AI_MODEL,
+    CONF_AI_NOTE,
+    CONF_AI_NOTIFY,
+    CONF_AI_PERSONS,
+    CONF_AI_PROVIDER,
+    CONF_AI_SCHEDULE,
+    CONF_AI_TASK_ENTITY,
+    CONF_AI_THRESHOLD,
+    CONF_AI_URL,
+    DEFAULT_AI_MAX_TEMP,
+    DEFAULT_AI_MIN_TEMP,
+    DEFAULT_AI_THRESHOLD,
+    DEFAULT_ANTHROPIC_MODEL,
+    DEFAULT_OLLAMA_MODEL,
+    DEFAULT_OPENAI_URL,
+    PROVIDER_AI_TASK,
+    PROVIDER_ANTHROPIC,
+    PROVIDER_NONE,
+    PROVIDER_OLLAMA,
+    PROVIDER_OPENAI,
+    PROVIDERS,
+    SCHEDULE_HOURLY,
+    SCHEDULES,
+)
 from .const import RESOLUTIONS
+from .assistant import AssistantError, Field, OllamaProvider, make_provider
 from .discovery import match_unit_entities
 from .phases import legs_of, parse_legs
 from .trading import FEED_IN_BASES
@@ -550,6 +584,172 @@ def _shadow_schema(defaults: dict) -> vol.Schema:
     )
 
 
+# -- the assistant (6 December) ----------------------------------------------------
+
+#: how long the settings screen waits for the test answer: a 14B model on a
+#: 12 GB card takes a while to load the first time
+AI_TEST_TIMEOUT_S = 150
+
+
+def _ai_connection_schema(defaults: dict) -> vol.Schema:
+    """Where the answers come from."""
+    return vol.Schema(
+        {
+            vol.Required(
+                CONF_AI_PROVIDER,
+                default=defaults.get(CONF_AI_PROVIDER, PROVIDER_NONE),
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=list(PROVIDERS),
+                    translation_key="ai_provider",
+                    mode=selector.SelectSelectorMode.LIST,
+                )
+            ),
+        }
+    )
+
+
+def _ai_server_schema(provider: str, defaults: dict) -> vol.Schema:
+    """The address of an Ollama or OpenAI-compatible server, and a key for one
+    that wants it. The key is never shown back: empty keeps the one stored."""
+    fields: dict = {
+        vol.Required(
+            CONF_AI_URL,
+            description={"suggested_value": defaults.get(CONF_AI_URL)},
+        ): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.URL)),
+    }
+    if provider == PROVIDER_OPENAI:
+        fields[vol.Optional(CONF_AI_API_KEY)] = selector.TextSelector(
+            selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+        )
+    return vol.Schema(fields)
+
+
+def _ai_key_schema(has_key: bool) -> vol.Schema:
+    """Claude's API key - required the first time, kept when left empty after."""
+    secret = selector.TextSelector(
+        selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+    )
+    if has_key:
+        return vol.Schema({vol.Optional(CONF_AI_API_KEY): secret})
+    return vol.Schema({vol.Required(CONF_AI_API_KEY): secret})
+
+
+def _ai_model_schema(models: list[str], default: str) -> vol.Schema:
+    """The models the server has, and any other name typed in."""
+    return vol.Schema(
+        {
+            vol.Required(CONF_AI_MODEL, default=default): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=models,
+                    custom_value=True,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
+        }
+    )
+
+
+def _ai_task_schema(defaults: dict) -> vol.Schema:
+    """An AI Task entity Home Assistant already has."""
+    return vol.Schema(
+        {
+            vol.Required(
+                CONF_AI_TASK_ENTITY,
+                description={"suggested_value": defaults.get(CONF_AI_TASK_ENTITY)},
+            ): selector.EntitySelector(selector.EntitySelectorConfig(domain="ai_task")),
+        }
+    )
+
+
+def _ai_adviser_schema(defaults: dict) -> vol.Schema:
+    """The adviser: whether, how often, and what else it may read."""
+    return vol.Schema(
+        {
+            vol.Optional(
+                CONF_AI_ADVISER, default=bool(defaults.get(CONF_AI_ADVISER, False))
+            ): bool,
+            vol.Optional(
+                CONF_AI_SCHEDULE,
+                default=defaults.get(CONF_AI_SCHEDULE, SCHEDULE_HOURLY),
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=list(SCHEDULES),
+                    translation_key="ai_schedule",
+                    mode=selector.SelectSelectorMode.LIST,
+                )
+            ),
+            vol.Optional(
+                CONF_AI_EXTRA_ENTITIES,
+                description={"suggested_value": defaults.get(CONF_AI_EXTRA_ENTITIES)},
+            ): selector.EntitySelector(selector.EntitySelectorConfig(multiple=True)),
+            vol.Optional(
+                CONF_AI_NOTE,
+                description={"suggested_value": defaults.get(CONF_AI_NOTE)},
+            ): selector.TextSelector(selector.TextSelectorConfig(multiline=True)),
+        }
+    )
+
+
+def _ai_airco_schema(defaults: dict, phones: list[str]) -> vol.Schema:
+    """The airco steward: which airco's, whose phones, from what price."""
+    return vol.Schema(
+        {
+            vol.Optional(CONF_AI_AIRCO, default=bool(defaults.get(CONF_AI_AIRCO, False))): bool,
+            vol.Optional(
+                CONF_AI_CLIMATES,
+                description={"suggested_value": defaults.get(CONF_AI_CLIMATES)},
+            ): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="climate", multiple=True)
+            ),
+            vol.Optional(
+                CONF_AI_PERSONS,
+                description={"suggested_value": defaults.get(CONF_AI_PERSONS)},
+            ): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="person", multiple=True)
+            ),
+            vol.Optional(
+                CONF_AI_NOTIFY,
+                description={"suggested_value": defaults.get(CONF_AI_NOTIFY)},
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=phones,
+                    custom_value=True,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Optional(
+                CONF_AI_THRESHOLD,
+                default=defaults.get(CONF_AI_THRESHOLD, DEFAULT_AI_THRESHOLD),
+            ): _amount(0, 2, "EUR/kWh", 0.01),
+            vol.Optional(
+                CONF_AI_MIN_TEMP,
+                default=defaults.get(CONF_AI_MIN_TEMP, DEFAULT_AI_MIN_TEMP),
+            ): _amount(5, 25, "°C", 0.5),
+            vol.Optional(
+                CONF_AI_MAX_TEMP,
+                default=defaults.get(CONF_AI_MAX_TEMP, DEFAULT_AI_MAX_TEMP),
+            ): _amount(20, 35, "°C", 0.5),
+        }
+    )
+
+
+def _phones(hass) -> list[str]:
+    """The phones of the Home Assistant app: only those can ask Ja or Nee."""
+    try:
+        services = hass.services.async_services_for_domain("notify")
+    except AttributeError:
+        services = hass.services.async_services().get("notify", {})
+    return [f"notify.{name}" for name in sorted(services) if name.startswith("mobile_app_")]
+
+
+def _ai_flow_error(err: AssistantError) -> str:
+    """One of the errors the settings screen has words for."""
+    if err.kind in ("cannot_connect", "invalid_auth", "model_missing", "not_installed"):
+        return f"ai_{err.kind}"
+    return "ai_test_failed"
+
+
 class BatteryManagementConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle the setup wizard."""
 
@@ -689,6 +889,8 @@ class BatteryManagementOptionsFlow(OptionsFlow):
         self._unit_index = 0
         self._pending_unit: dict = {}
         self._pending_options: dict = {}
+        self._ai_models: list[str] = []
+        self._ai_error = ""
 
     def _merged(self, user_input: dict, *clears: str) -> dict:
         """One section's answers, folded into the options already stored.
@@ -737,6 +939,7 @@ class BatteryManagementOptionsFlow(OptionsFlow):
                     "remove_unit",
                     "logging",
                     "shadow",
+                    "assistant",
                 ]
                 # taking one out only makes sense while another is left to steer
                 if option != "remove_unit" or len(self._units) > 1
@@ -967,4 +1170,218 @@ class BatteryManagementOptionsFlow(OptionsFlow):
                 "total": str(len(self._units)),
                 "name": current.get(CONF_UNIT_NAME, ""),
             },
+        )
+
+    # -- the assistant (6 December) -------------------------------------------
+
+    async def async_step_assistant(
+        self, user_input: dict | None = None
+    ) -> ConfigFlowResult:
+        """Where the answers come from, and what the assistant may do."""
+        return self.async_show_menu(
+            step_id="assistant",
+            menu_options=["ai_connection", "ai_adviser", "ai_airco"],
+        )
+
+    def _ai_defaults(self) -> dict:
+        return {**self._entry.data, **self._entry.options}
+
+    async def async_step_ai_connection(
+        self, user_input: dict | None = None
+    ) -> ConfigFlowResult:
+        defaults = self._ai_defaults()
+        if user_input is not None:
+            provider = user_input[CONF_AI_PROVIDER]
+            merged = self._merged(user_input)
+            if provider != defaults.get(CONF_AI_PROVIDER):
+                # another provider: its address, key and model start afresh
+                for key in (CONF_AI_URL, CONF_AI_API_KEY, CONF_AI_MODEL, CONF_AI_TASK_ENTITY):
+                    merged.pop(key, None)
+            self._pending_options = merged
+            if provider == PROVIDER_NONE:
+                return self.async_create_entry(title="", data=merged)
+            if provider == PROVIDER_AI_TASK:
+                return await self.async_step_ai_task()
+            if provider == PROVIDER_ANTHROPIC:
+                return await self.async_step_ai_key()
+            return await self.async_step_ai_server()
+        return self.async_show_form(
+            step_id="ai_connection", data_schema=_ai_connection_schema(defaults)
+        )
+
+    async def _ai_fetch_models(self, candidate: dict) -> dict[str, str]:
+        """Reach the server and read its models. Errors for the form, if any."""
+        provider = make_provider(self.hass, candidate)
+        try:
+            self._ai_models = await provider.async_models()
+        except AssistantError as err:
+            self._ai_error = str(err)
+            return {"base": _ai_flow_error(err)}
+        finally:
+            await provider.async_close()
+        return {}
+
+    async def async_step_ai_server(
+        self, user_input: dict | None = None
+    ) -> ConfigFlowResult:
+        """Ollama's or an OpenAI-compatible server's address."""
+        merged = self._pending_options
+        provider = merged[CONF_AI_PROVIDER]
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            candidate = {**merged, **{k: v for k, v in user_input.items() if v}}
+            candidate[CONF_AI_URL] = str(candidate.get(CONF_AI_URL, "")).strip().rstrip("/")
+            errors = await self._ai_fetch_models(candidate)
+            if not errors:
+                self._pending_options = candidate
+                return await self.async_step_ai_model()
+        shown = dict(merged)
+        if not shown.get(CONF_AI_URL):
+            shown[CONF_AI_URL] = (
+                "http://" if provider == PROVIDER_OLLAMA else DEFAULT_OPENAI_URL
+            )
+        return self.async_show_form(
+            step_id="ai_server",
+            data_schema=_ai_server_schema(provider, shown),
+            errors=errors,
+            # hassfest allows no URLs in the translations themselves
+            description_placeholders={
+                "error": self._ai_error,
+                "ollama_example": "http://192.168.1.50:11434",
+                "openai_example": DEFAULT_OPENAI_URL,
+            },
+        )
+
+    async def async_step_ai_key(
+        self, user_input: dict | None = None
+    ) -> ConfigFlowResult:
+        """Claude's API key."""
+        merged = self._pending_options
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            candidate = dict(merged)
+            key = str(user_input.get(CONF_AI_API_KEY) or "").strip()
+            if key:
+                candidate[CONF_AI_API_KEY] = key
+            errors = await self._ai_fetch_models(candidate)
+            if not errors:
+                self._pending_options = candidate
+                return await self.async_step_ai_model()
+        return self.async_show_form(
+            step_id="ai_key",
+            data_schema=_ai_key_schema(bool(merged.get(CONF_AI_API_KEY))),
+            errors=errors,
+            description_placeholders={"error": self._ai_error},
+        )
+
+    async def _ai_test(self, candidate: dict) -> dict[str, str]:
+        """Ask one small question, so a wrong model shows here and not at 3 a.m."""
+        provider = make_provider(self.hass, candidate)
+        try:
+            async with asyncio.timeout(AI_TEST_TIMEOUT_S):
+                answer = await provider.async_generate(
+                    "connection test",
+                    "Je test of een verbinding werkt.",
+                    "Antwoord met ok = true.",
+                    [Field("ok", "boolean", "Altijd true.")],
+                )
+        except AssistantError as err:
+            self._ai_error = str(err)
+            return {"base": _ai_flow_error(err)}
+        except TimeoutError:
+            self._ai_error = f"no answer within {AI_TEST_TIMEOUT_S} s"
+            return {"base": "ai_test_failed"}
+        finally:
+            await provider.async_close()
+        if "ok" not in answer:
+            self._ai_error = f"unexpected answer: {answer}"
+            return {"base": "ai_test_failed"}
+        return {}
+
+    async def async_step_ai_model(
+        self, user_input: dict | None = None
+    ) -> ConfigFlowResult:
+        """Which model, from what the server has - tested before it is saved."""
+        merged = self._pending_options
+        provider = merged[CONF_AI_PROVIDER]
+        recommended = {
+            PROVIDER_OLLAMA: DEFAULT_OLLAMA_MODEL,
+            PROVIDER_ANTHROPIC: DEFAULT_ANTHROPIC_MODEL,
+        }.get(provider)
+        models = list(self._ai_models)
+        if recommended and recommended not in models:
+            # Ollama downloads it by itself once saved
+            models.insert(0, recommended)
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            model = str(user_input[CONF_AI_MODEL]).strip()
+            merged = {**merged, CONF_AI_MODEL: model}
+            missing = isinstance(make_provider(self.hass, merged), OllamaProvider) and (
+                model not in self._ai_models and f"{model}:latest" not in self._ai_models
+            )
+            # a model that still has to be downloaded cannot answer yet
+            errors = {} if missing else await self._ai_test(merged)
+            if not errors:
+                return self.async_create_entry(title="", data=merged)
+        current = merged.get(CONF_AI_MODEL)
+        if current not in models:
+            current = recommended if recommended in models else (models[0] if models else "")
+        return self.async_show_form(
+            step_id="ai_model",
+            data_schema=_ai_model_schema(models, current or ""),
+            errors=errors,
+            description_placeholders={"error": self._ai_error},
+        )
+
+    async def async_step_ai_task(
+        self, user_input: dict | None = None
+    ) -> ConfigFlowResult:
+        """An AI Task entity of another integration."""
+        merged = self._pending_options
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            merged = {**merged, **user_input}
+            errors = await self._ai_test(merged)
+            if not errors:
+                return self.async_create_entry(title="", data=merged)
+        return self.async_show_form(
+            step_id="ai_task",
+            data_schema=_ai_task_schema(merged),
+            errors=errors,
+            description_placeholders={"error": self._ai_error},
+        )
+
+    async def async_step_ai_adviser(
+        self, user_input: dict | None = None
+    ) -> ConfigFlowResult:
+        if user_input is not None:
+            return self._save(user_input, CONF_AI_EXTRA_ENTITIES, CONF_AI_NOTE)
+        return self.async_show_form(
+            step_id="ai_adviser", data_schema=_ai_adviser_schema(self._ai_defaults())
+        )
+
+    async def async_step_ai_airco(
+        self, user_input: dict | None = None
+    ) -> ConfigFlowResult:
+        defaults = self._ai_defaults()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            if user_input.get(CONF_AI_AIRCO) and not (
+                user_input.get(CONF_AI_CLIMATES)
+                and user_input.get(CONF_AI_PERSONS)
+                and user_input.get(CONF_AI_NOTIFY)
+            ):
+                # it cannot ask anyone, or about anything, or know who is home
+                errors["base"] = "ai_airco_incomplete"
+            else:
+                return self._save(
+                    user_input, CONF_AI_CLIMATES, CONF_AI_PERSONS, CONF_AI_NOTIFY
+                )
+            defaults = {**defaults, **user_input}
+        if not defaults.get(CONF_AI_NOTIFY) and defaults.get(CONF_NOTIFY_SERVICE):
+            defaults[CONF_AI_NOTIFY] = defaults[CONF_NOTIFY_SERVICE]
+        return self.async_show_form(
+            step_id="ai_airco",
+            data_schema=_ai_airco_schema(defaults, _phones(self.hass)),
+            errors=errors,
         )

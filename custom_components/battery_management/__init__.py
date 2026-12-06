@@ -14,6 +14,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
+from .assistant import Assistant
 from .const import ADVICE_KNOBS, DOMAIN
 from .coordinator import BatteryCoordinator
 
@@ -574,6 +575,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
 
+    # the assistant (6 December) is an add-on: whatever goes wrong in it must
+    # never keep the packs from being coordinated
+    try:
+        assistant = Assistant(hass, entry, coordinator)
+        await assistant.async_start()
+        coordinator.assistant = assistant
+    except Exception:  # noqa: BLE001
+        _LOGGER.exception("The AI assistant could not start; the packs are not affected")
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
     return True
@@ -583,6 +593,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry and revert the batteries to a safe mode."""
     coordinator: BatteryCoordinator = hass.data[DOMAIN].get(entry.entry_id)
     if coordinator:
+        assistant = getattr(coordinator, "assistant", None)
+        if assistant is not None:
+            await assistant.async_stop()
         await coordinator.async_stop(revert=True)
 
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

@@ -213,6 +213,13 @@ SCHEMAS = {
     "_phases_schema": "phases",
     "_price_entity_schema": "price_entity",
     "_shadow_schema": "shadow",
+    "_ai_connection_schema": "ai_connection",
+    "_ai_server_schema": "ai_server",
+    "_ai_key_schema": "ai_key",
+    "_ai_model_schema": "ai_model",
+    "_ai_task_schema": "ai_task",
+    "_ai_adviser_schema": "ai_adviser",
+    "_ai_airco_schema": "ai_airco",
 }
 
 
@@ -264,3 +271,20 @@ def test_selector_options_are_valid_translation_keys(path):
     for name, selector in load(path).get("selector", {}).items():
         for option in selector.get("options", {}):
             assert key.match(option), f"selector.{name}.options.{option}"
+
+
+@pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
+def test_no_urls_in_the_strings(path):
+    """hassfest refuses a URL in a translation: it has to come in through a
+    description placeholder. A Ollama example address cost a CI round trip on
+    6 December."""
+    url = re.compile(r"\bhttps?://\S+")
+
+    def walk(node, where):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                walk(value, f"{where}.{key}")
+        elif isinstance(node, str):
+            assert not url.search(node), f"{where}: {node}"
+
+    walk(load(path), path.name)

@@ -98,7 +98,8 @@
           "units": "Entiteiten van de accu-units",
           "remove_unit": "Pack verwijderen",
           "logging": "Logboek en vangnetten",
-          "shadow": "Schaduwdraaien"
+          "shadow": "Schaduwdraaien",
+          "assistant": "AI-assistent"
         }
       },
       "control": {
@@ -310,6 +311,105 @@
         "data_description": {
           "unit": "Het pack dat niet meer zelfstandig bestaat. Zijn entiteiten gaan uit de aansturing; aan het apparaat zelf verandert niets."
         }
+      },
+      "assistant": {
+        "title": "AI-assistent",
+        "description": "Laat een taalmodel meedenken: op dure dagen een paar instellingen bijstellen, en vragen of een airco uit mag als er niemand thuis is. Het algoritme blijft zelf sturen; de AI stelt alleen voor, binnen vaste grenzen.\n\nBegin bij **Verbinding**, en kies daarna wat hij mag doen.",
+        "menu_options": {
+          "ai_connection": "Verbinding",
+          "ai_adviser": "Adviseur (instellingen bijstellen)",
+          "ai_airco": "Airco's (vragen op je telefoon)"
+        }
+      },
+      "ai_connection": {
+        "title": "Verbinding met een taalmodel",
+        "description": "Waar komen de antwoorden vandaan?",
+        "data": {
+          "ai_provider": "Aanbieder"
+        },
+        "data_description": {
+          "ai_provider": "Ollama op je eigen server, Claude via de API van Anthropic, een server die de OpenAI-API spreekt (OpenAI, LM Studio, vLLM, llama.cpp, OpenRouter, Gemini), of een AI-taak die al in Home Assistant staat. **Uit** zet de assistent uit."
+        }
+      },
+      "ai_server": {
+        "title": "Adres van de server",
+        "description": "Het adres van de server, bijvoorbeeld `{ollama_example}` voor Ollama of `{openai_example}` voor OpenAI. Ollama moet luisteren op het netwerk: zet `OLLAMA_HOST=0.0.0.0:11434` in zijn service.",
+        "data": {
+          "ai_url": "Adres",
+          "ai_api_key": "API-sleutel"
+        },
+        "data_description": {
+          "ai_url": "Met het protocol (http of https) ervoor. Voor OpenAI-compatibele servers tot en met `/v1`.",
+          "ai_api_key": "Alleen als de server erom vraagt. Leeg laten houdt de sleutel die er al staat."
+        }
+      },
+      "ai_key": {
+        "title": "Claude (Anthropic)",
+        "description": "Een API-sleutel van console.anthropic.com. Claude kost geld per vraag. Met Claude Opus 5.5 elk uur een advies is grofweg € 0,50 tot € 1 per dag; met Claude Haiku 5.5 een paar cent. Twee keer per dag vragen scheelt nog eens het meeste.",
+        "data": {
+          "ai_api_key": "API-sleutel"
+        },
+        "data_description": {
+          "ai_api_key": "Begint met `sk-ant-`. Wordt alleen in Home Assistant bewaard en nooit getoond of in de diagnose meegestuurd. Leeg laten houdt de sleutel die er al staat."
+        }
+      },
+      "ai_model": {
+        "title": "Model",
+        "description": "Welk model antwoordt. Bij opslaan stelt hij één kleine testvraag, zodat je meteen ziet of het werkt. Een Ollama-model dat nog niet op de server staat, wordt na het opslaan vanzelf gedownload; de sensor AI-assistent laat de voortgang zien.",
+        "data": {
+          "ai_model": "Model"
+        },
+        "data_description": {
+          "ai_model": "Voor een kaart met 12 GB werkt `qwen2.5:14b-instruct` goed. Je kunt ook zelf een naam intypen."
+        }
+      },
+      "ai_task": {
+        "title": "AI-taak van Home Assistant",
+        "description": "Een AI-taak-entiteit van een andere integratie: Ollama, OpenAI, Google Gemini, Anthropic of welke dan ook. Bij opslaan stelt hij één kleine testvraag.",
+        "data": {
+          "ai_task_entity": "AI-taak"
+        },
+        "data_description": {
+          "ai_task_entity": "Te vinden onder de integratie, bijvoorbeeld **Ollama AI Task**."
+        }
+      },
+      "ai_adviser": {
+        "title": "Adviseur",
+        "description": "De adviseur mag vijf instellingen bijstellen, binnen vaste grenzen en hoogstens 24 uur: prijsmarge inkopen, minimale winst verkopen, verkopen tot, minimaal laden en het dagdoel. Zolang **AI-advies toepassen** uit staat, wordt het advies alleen getoond (schaduw).",
+        "data": {
+          "ai_adviser": "Adviseur aan",
+          "ai_schedule": "Hoe vaak",
+          "ai_extra_entities": "Extra informatie",
+          "ai_note": "Over het huis"
+        },
+        "data_description": {
+          "ai_adviser": "Vraagt het model om advies en geeft het door aan de knoppen. Met de knop **AI-advies nu vragen** kun je het meteen proberen.",
+          "ai_schedule": "Elk uur geeft het beste advies. Twee keer per dag (06:05 en 13:35, als de prijzen van morgen binnen zijn) is zuiniger met een betaalde API.",
+          "ai_extra_entities": "Entiteiten waar het model rekening mee mag houden: het weerbericht, een agenda, de auto, gasten. Mag leeg.",
+          "ai_note": "Wat het model altijd moet weten, in een paar zinnen. Bijvoorbeeld: twee personen, airco's voor verwarming, thuiswerken op maandag."
+        }
+      },
+      "ai_airco": {
+        "title": "Airco's",
+        "description": "Als er niemand thuis is en de stroom duur is, vraagt het model welke airco uit kan, en vraagt je telefoon **Airco uitzetten?** met Ja en Nee. Zonder Ja gebeurt er niets. Wat uit ging, gaat vanzelf terug zoals het stond, zodra er iemand thuiskomt of de prijs onder de grens zakt.",
+        "data": {
+          "ai_airco": "Airco-vraag aan",
+          "ai_climates": "Airco's",
+          "ai_persons": "Bewoners",
+          "ai_notify": "Telefoon",
+          "ai_threshold": "Vragen vanaf deze prijs",
+          "ai_min_temperature": "Nooit als het kouder is dan",
+          "ai_max_temperature": "Nooit als het warmer is dan"
+        },
+        "data_description": {
+          "ai_airco": "Zet de vraag aan. Hij vraagt hoogstens elk kwartier, en na een Nee niet meer tot de dure uren voorbij zijn.",
+          "ai_climates": "Alleen deze mag hij voorstellen. Andere nooit.",
+          "ai_persons": "Er is niemand thuis als geen van deze personen thuis is. Koppel de telefoons in de Home Assistant-app aan de personen.",
+          "ai_notify": "De telefoon met de Home Assistant-app die de vraag krijgt. Alleen die kan Ja of Nee antwoorden.",
+          "ai_threshold": "Onder deze prijs wordt niets gevraagd, en wat uit staat gaat terug aan zodra de prijs eronder zakt.",
+          "ai_min_temperature": "Een airco in een kamer die al kouder is, wordt niet voorgesteld.",
+          "ai_max_temperature": "Een airco in een kamer die al warmer is, wordt niet voorgesteld."
+        }
       }
     },
     "error": {
@@ -319,7 +419,13 @@
       "limit_not_percentage": "Dit lijkt een vermogens-entiteit, geen SoC-percentage. De limietvelden verwachten een percentage (0-100); leeglaten geeft 100 % / 5 %.",
       "missing_options": "Deze select biedt niet de opties die de coördinator nodig heeft (self_consumption / third_party_control, of charge / discharge). Controleer de entiteit, of pas de optiestrings in const.py aan als jouw firmware ze hernoemd heeft.",
       "battery_power_is_grid": "Dat is de netmeter, niet de accu's. De reconstructie telt die twee bij elkaar op, dus de meter hier invullen telt hem dubbel en maakt de vergelijking waardeloos. Laat dit leeg tenzij je een sensor hebt voor het gezamenlijke vermogen van de packs zelf - leeg leest hij terug uit de doel-entiteiten, en dat is wat je wilt.",
-      "phase_sensor_is_grid": "Dat is de meter van het hele huis, niet één fase. Een totaal kan niet laten zien dat één fase op 25 A zit, en daar is dit het enige waar het tegen beschermt - en één sensor betekent “eenfase-aansluiting”, dus een grens van 25 A zou op je hele aansluiting komen te staan. Kies de sensoren per fase, meestal ..._phase_1, ..._phase_2, ..._phase_3."
+      "phase_sensor_is_grid": "Dat is de meter van het hele huis, niet één fase. Een totaal kan niet laten zien dat één fase op 25 A zit, en daar is dit het enige waar het tegen beschermt - en één sensor betekent “eenfase-aansluiting”, dus een grens van 25 A zou op je hele aansluiting komen te staan. Kies de sensoren per fase, meestal ..._phase_1, ..._phase_2, ..._phase_3.",
+      "ai_cannot_connect": "De server is niet bereikbaar op dit adres ({error}). Klopt het adres, en luistert de server op het netwerk?",
+      "ai_invalid_auth": "De server weigert de sleutel ({error}).",
+      "ai_model_missing": "Dat model bestaat niet op de server ({error}).",
+      "ai_not_installed": "De Anthropic-bibliotheek kon niet worden geïnstalleerd ({error}).",
+      "ai_test_failed": "De verbinding werkt, maar de testvraag kreeg geen bruikbaar antwoord ({error}).",
+      "ai_airco_incomplete": "Kies airco's, bewoners en een telefoon, anders weet hij niet waarover, wanneer en wie hij moet vragen."
     },
     "abort": {
       "last_unit": "Er moet minstens één pack overblijven."
@@ -439,6 +545,16 @@
           "shadow": "Schaduw (getoond, niet toegepast)",
           "live": "Toegepast"
         }
+      },
+      "ai_assistant": {
+        "name": "AI-assistent",
+        "state": {
+          "off": "Uit",
+          "ready": "Klaar",
+          "busy": "Bezig",
+          "downloading": "Model downloaden",
+          "error": "Fout"
+        }
       }
     },
     "select": {
@@ -502,6 +618,9 @@
     "button": {
       "detect_phases": {
         "name": "Fases detecteren"
+      },
+      "ai_ask": {
+        "name": "AI-advies nu vragen"
       }
     }
   },
@@ -550,6 +669,21 @@
         "1_3": "1 + 3",
         "2_3": "2 + 3",
         "1_2_3": "1 + 2 + 3"
+      }
+    },
+    "ai_provider": {
+      "options": {
+        "none": "Uit",
+        "ollama": "Ollama (eigen server)",
+        "anthropic": "Claude (Anthropic-API)",
+        "openai": "OpenAI-compatibel (OpenAI, LM Studio, vLLM, OpenRouter, Gemini)",
+        "ai_task": "Een AI-taak van Home Assistant"
+      }
+    },
+    "ai_schedule": {
+      "options": {
+        "hourly": "Elk uur (en om 13:35)",
+        "twice": "Twee keer per dag (06:05 en 13:35)"
       }
     }
   }

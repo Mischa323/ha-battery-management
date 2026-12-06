@@ -876,6 +876,7 @@ capped — that would be throwing sun away.
 | **Payback time** | In how many years the packs pay for themselves on a dynamic contract **without** saldering: purchase price ÷ the yearly saving on that footing. The attributes add the same with saldering, `years_to_go` from today (saldering at its rate until it ends, then without, less what is already saved), the yearly savings and `counted_days`. `reliable` turns true after 30 counted days. Shows no value (unknown) until there is a purchase price and a day counted; the attributes stay, so the card can say which of the two it is waiting for. | never |
 | **Standby load** | What the house draws while everyone sleeps, in W: last night's lowest five minutes between 01:00 and 05:00, meter plus packs. The attributes add when that was (`lowest_at`), the `night_average_w`, the `average_7_nights_w`, what it comes to in a year (`per_year_kwh`), `tonight_lowest_w` while the night is being measured, and the last 30 nights in `history`. See [Standby load](#standby-load-sluipverbruik). | never (unknown until the first night) |
 | **Smart trading status** | `selling`, `would_sell` (shadow), `waiting`, `off` or `not_dynamic`. The attributes carry the three prices it weighed — `export_value_eur_kwh`, `refill_eur_kwh`, `wear_eur_kwh` — the `margin_eur_kwh` they come to, and `why` it is not selling. | never |
+| **AI assistant** | `off`, `ready`, `busy`, `downloading` (Ollama fetching the model) or `error`. The attributes carry the `provider` and `model`, whether the `adviser` and `airco` steward are on, `last_asked`, `last_reason`, `last_error`, `download_progress`, and what the airco steward is asking (`airco_question`) or has switched off (`airco_off`). See [Advice from a local language model](#advice-from-a-local-language-model). | never |
 | **Expected charge** | The charge the forecast expected for now, three hours before — its history is the expected line, to set beside the packs' own charge. Attributes: `actual_soc`, `deviation` (points above or below), `lead_hours`. | nothing taken down for now yet (unknown) |
 | **Plan** | Today's cheap and dear hours with their prices, plus the numbers the ceiling was computed from, all in attributes. The series (`hours`, `forecast`, `cheap_hours`, `dear_hours`) are kept out of the recorder: two days of quarters is some 50 kB, and it takes 16. Its `hours` attribute is the whole series, each slot carrying the `role` it belongs to — `cheap`, `dear` or `normal` — which is what the card's chart is drawn from. | never |
 | **Fuse headroom** | Amps still available on **the busiest single leg** — not a total, and not per leg. It is the one that would trip first; `tightest_phase` in the attributes says which. Measured against the usable limit (the fuse less your margin), so the margin is still there underneath. Per-leg detail — `amps` through the fuse, `amps_without_us`, headroom, and which packs sit on it — is in the attributes. | no per-phase sensors configured |
@@ -894,6 +895,7 @@ capped — that would be throwing sun away.
 | Button | What it does |
 | --- | --- |
 | **Detect phases** | Measures again which pack sits on which leg of the supply. Takes about a minute per pack, during which they hold at 0. A phase you typed in yourself is left alone — set that field back to 0 first if you want it re-measured. |
+| **Ask AI advice now** | Asks the assistant for advice straight away instead of at the next hour - the quickest check that the connection works. Unavailable until a provider is set under Configure → AI assistant. |
 
 ### What the active policy is telling you
 
@@ -1847,7 +1849,41 @@ decision every 15 seconds is still the algorithm's; only its inputs move.
   packs run dry, today's goal, and the knobs with their own and effective
   values and bounds. A small model reads well and adds up badly.
 
-**Setting it up.** Add Home Assistant's own **Ollama** integration, pointed at
+**Setting it up - the easy way.** Battery Management asks the model itself
+(6 December). Open **Configure → AI assistant**:
+
+1. **Connection.** Pick where the answers come from, then fill in what that
+   one needs. On saving it asks one small test question, so a wrong address
+   or model shows up on the screen, not at three in the morning.
+
+   | Provider | What you fill in |
+   | --- | --- |
+   | **Ollama** on a server of your own | its address, e.g. `http://192.168.1.50:11434`, then a model from the list. A model the server does not have yet (`qwen2.5:14b-instruct` is offered) is downloaded by itself after saving; the **AI assistant** sensor shows the progress. Ollama must listen on the network: `OLLAMA_HOST=0.0.0.0:11434` in its service. |
+   | **Claude** (Anthropic API) | an API key from console.anthropic.com, then a model from your account (Claude Opus 5.5 first). The Anthropic library is installed the first time Claude is chosen, never before. The key stays in Home Assistant and is left out of the diagnostics. Hourly advice with Opus 5.5 costs roughly € 0.50-1 a day, with Haiku 5.5 a few cents. |
+   | **OpenAI-compatible** | the address up to `/v1` and a key if it wants one: OpenAI, LM Studio, vLLM, llama.cpp, LocalAI, OpenRouter, Gemini's compatibility endpoint. Asked for a JSON schema first, then for plain JSON if the server refuses that. |
+   | **Home Assistant AI Task** | an AI Task entity another integration already provides: Ollama, OpenAI, Google, Anthropic. |
+
+2. **Adviser.** Switch it on, hourly or twice a day (06:05 and 13:35), with
+   any extra entities and a note about the house. It does what the blueprint
+   below does: the five knobs, within bounds, shadow until **AI advice
+   applied** is on. **Ask AI advice now** tries it straight away.
+3. **Airco's.** The airco's it may propose, the residents, the phone (only
+   Home Assistant app phones are offered: only they can answer *Ja* or
+   *Nee*), the price to ask from and the comfort bounds. Same rules as the
+   blueprint: nothing is switched without a *Ja*. A *Nee* holds until the dear
+   hours are over, no answer in ten minutes counts as a no for the next hour,
+   and what went off comes back exactly as it was - through Home Assistant's
+   own reproduce-state, from a snapshot that survives a restart - as soon as
+   someone comes home or the price drops under the threshold.
+
+The **AI assistant** sensor says `off`, `ready`, `busy`, `downloading` or
+`error`, with the provider, the model, what it last answered and why, the
+last error, and what the airco steward asked and switched off.
+
+Use either this or the blueprints below, not both: two advisers would
+overrule each other every hour.
+
+**Setting it up - with blueprints.** Add Home Assistant's own **Ollama** integration, pointed at
 the server that runs it. A 14B model fits a 12 GB card, e.g.
 `qwen2.5:14b-instruct`. Ollama's integration provides an **AI Task** entity.
 Then import two blueprints:

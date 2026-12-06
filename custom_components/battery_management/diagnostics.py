@@ -9,7 +9,8 @@ The month-long trend is not in here on purpose. That lives in Home Assistant's
 long-term statistics, which the setpoint and per-unit target sensors feed
 automatically because they carry a state class.
 
-Nothing is redacted: it is entity ids and watts, no credentials or coordinates.
+Nothing is redacted: it is entity ids and watts, no coordinates. The one
+credential there is - the assistant's API key - is left out, not redacted.
 """
 from __future__ import annotations
 
@@ -34,4 +35,8 @@ async def async_get_config_entry_diagnostics(
     data["card"] = hass.data.get(f"{DOMAIN}_card_registered") or {
         "error": "never_attempted"
     }
+    # the assistant's settings and what it last did - its API key never, only
+    # whether one is set
+    assistant = getattr(coordinator, "assistant", None)
+    data["assistant"] = assistant.diagnostics() if assistant is not None else None
     return data

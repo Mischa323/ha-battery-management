@@ -195,6 +195,7 @@ async def test_options_menu_offers_every_section(hass: HomeAssistant):
         "remove_unit",
         "logging",
         "shadow",
+        "assistant",
     }
 
 
