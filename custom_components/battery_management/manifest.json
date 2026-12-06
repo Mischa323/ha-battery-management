@@ -3,7 +3,8 @@
   "name": "Battery Management",
   "after_dependencies": [
     "http",
-    "frontend"
+    "frontend",
+    "recorder"
   ],
   "codeowners": [
     "@Mischa323"
