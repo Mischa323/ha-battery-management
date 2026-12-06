@@ -685,6 +685,44 @@ def airco_fields(candidates: list[str]) -> list[Field]:
 # -- what it does with the answers -------------------------------------------------
 
 
+def _with_unit(value, unit) -> str:
+    return f"{value} {unit}" if unit and value not in (None, "unknown", "unavailable") else str(value)
+
+
+def describe_state(entity_id: str, state) -> str:
+    """One entity as one line a model can read: "- Outdoor: 4.5 °C".
+
+    The bare state is "4.5" - a temperature, a price or a percentage, the
+    model has to guess. A weather entity's state is only "rainy", a calendar's
+    only "on"; what matters is in the attributes, so the useful ones come along.
+    """
+    attrs = state.attributes
+    name = attrs.get("friendly_name") or entity_id
+    domain = entity_id.split(".", 1)[0]
+    line = f"- {name}: {_with_unit(state.state, attrs.get('unit_of_measurement'))}"
+    extras: list[str] = []
+    if domain == "weather":
+        if attrs.get("temperature") is not None:
+            extras.append(_with_unit(attrs["temperature"], attrs.get("temperature_unit") or "°C"))
+        if attrs.get("humidity") is not None:
+            extras.append(f"luchtvochtigheid {attrs['humidity']} %")
+        if attrs.get("wind_speed") is not None:
+            extras.append("wind " + _with_unit(attrs["wind_speed"], attrs.get("wind_speed_unit")))
+    elif domain == "calendar" and attrs.get("message"):
+        now_or_next = "nu" if state.state == "on" else "volgende"
+        extras.append(
+            f"{now_or_next}: {attrs['message']} van {attrs.get('start_time')} tot {attrs.get('end_time')}"
+        )
+    elif domain == "climate":
+        if attrs.get("hvac_action"):
+            extras.append(f"bezig: {attrs['hvac_action']}")
+        if attrs.get("current_temperature") is not None:
+            extras.append(f"binnen {attrs['current_temperature']} °C")
+        if attrs.get("temperature") is not None:
+            extras.append(f"ingesteld op {attrs['temperature']} °C")
+    return line + (f" ({', '.join(extras)})" if extras else "")
+
+
 class Assistant:
     """Runs what the owner switched on, with the provider the owner chose."""
 
@@ -907,22 +945,65 @@ class Assistant:
     async def _scheduled_advice(self, _now=None) -> None:
         await self.async_advise()
 
-    def _extra_information(self) -> str:
+    async def async_extra_information(self) -> str:
+        """The extra entities, as a model can read them: with their unit, and
+        for a forecast, a calendar or an airco what the bare state leaves out."""
         lines = []
         for entity_id in self.config.get(CONF_AI_EXTRA_ENTITIES) or []:
             state = self.hass.states.get(entity_id)
             if state is None:
                 continue
-            name = state.attributes.get("friendly_name") or entity_id
-            lines.append(f"- {name}: {state.state}")
+            lines.append(describe_state(entity_id, state))
+            if entity_id.startswith("weather."):
+                forecast = await self._forecast(entity_id, state)
+                if forecast:
+                    lines.append(forecast)
         return "\n".join(lines) or "- geen"
 
-    def adviser_prompt(self, context: dict) -> str:
+    async def _forecast(self, entity_id: str, state) -> str | None:
+        """The days ahead - or the hours, for a weather entity without days.
+
+        Since 2024 a forecast is no longer an attribute: it is asked for with
+        `weather.get_forecasts`. An entity that offers neither is left at what
+        its state already said.
+        """
+        unit = state.attributes.get("temperature_unit") or "°C"
+        for kind in ("daily", "twice_daily", "hourly"):
+            try:
+                response = await self.hass.services.async_call(
+                    "weather",
+                    "get_forecasts",
+                    {"entity_id": entity_id, "type": kind},
+                    blocking=True,
+                    return_response=True,
+                )
+            except Exception:  # noqa: BLE001 - this kind is not offered; try the next
+                continue
+            items = ((response or {}).get(entity_id) or {}).get("forecast") or []
+            if not items:
+                continue
+            # three days, or the next twelve hours in steps of three
+            picked = items[:3] if kind != "hourly" else items[:12:3]
+            parts = []
+            for item in picked:
+                moment = dt_util.parse_datetime(str(item.get("datetime") or ""))
+                when = (
+                    dt_util.as_local(moment).strftime("%d-%m" if kind != "hourly" else "%H:%M")
+                    if moment else "?"
+                )
+                high, low = item.get("temperature"), item.get("templow")
+                temperature = f"{low}/{high} {unit}" if low is not None else f"{high} {unit}"
+                parts.append(f"{when} {item.get('condition') or ''} {temperature}".strip())
+            label = "per dag" if kind != "hourly" else "per uur"
+            return f"  verwachting {label}: " + "; ".join(parts)
+        return None
+
+    def adviser_prompt(self, context: dict, extra: str = "- geen") -> str:
         note = str(self.config.get(CONF_AI_NOTE) or "").strip() or "niets bijzonders"
         return (
             f"Over het huis: {note}\n\n"
             f"Context van de accu:\n{json.dumps(context, ensure_ascii=False, default=str)}\n\n"
-            f"Extra informatie:\n{self._extra_information()}"
+            f"Extra informatie:\n{extra}"
         )
 
     async def async_advise(self) -> dict:
@@ -938,8 +1019,9 @@ class Assistant:
         self.busy = True
         self._changed()
         try:
+            prompt = self.adviser_prompt(context, await self.async_extra_information())
             answer = await self.provider.async_generate(
-                "battery management advice", ADVISER_SYSTEM, self.adviser_prompt(context), ADVISER_FIELDS
+                "battery management advice", ADVISER_SYSTEM, prompt, ADVISER_FIELDS
             )
             await self._act_on_advice(answer)
         except AssistantError as err:

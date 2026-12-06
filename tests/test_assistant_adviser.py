@@ -291,3 +291,72 @@ async def test_end_to_end_over_http_the_advice_changes_what_the_packs_do(trading
             assert '"knobs"' in chat["body"]["messages"][1]["content"]
     finally:
         await runner.cleanup()
+
+
+# -- what the extra entities say (6 December: "doe met eenheid") ---------------------
+
+
+def state(entity_id, value, **attributes):
+    return entity_id, SimpleNamespace(state=str(value), attributes=attributes)
+
+
+def test_a_number_comes_with_its_unit():
+    from custom_components.battery_management.assistant import describe_state
+
+    assert describe_state(*state(
+        "sensor.airco_outdoor", 4.5, friendly_name="Outdoor", unit_of_measurement="°C",
+    )) == "- Outdoor: 4.5 °C"
+    assert describe_state(*state(
+        "sensor.airco_run", 1.3, friendly_name="Energy usage (current run)",
+        unit_of_measurement="kWh",
+    )) == "- Energy usage (current run): 1.3 kWh"
+    # nothing to measure, so no unit after it
+    assert describe_state(*state(
+        "sensor.airco_outdoor", "unavailable", friendly_name="Outdoor", unit_of_measurement="°C",
+    )) == "- Outdoor: unavailable"
+
+
+def test_a_weather_entity_brings_its_temperature_and_wind():
+    from custom_components.battery_management.assistant import describe_state
+
+    line = describe_state(*state(
+        "weather.forecast_home", "rainy", friendly_name="Weer", temperature=6.2,
+        temperature_unit="°C", humidity=91, wind_speed=24, wind_speed_unit="km/h",
+    ))
+
+    assert line == "- Weer: rainy (6.2 °C, luchtvochtigheid 91 %, wind 24 km/h)"
+
+
+def test_a_calendar_says_what_is_on():
+    from custom_components.battery_management.assistant import describe_state
+
+    line = describe_state(*state(
+        "calendar.gezin", "on", friendly_name="Gezin", message="Visite",
+        start_time="2026-12-06 18:00:00", end_time="2026-12-06 23:00:00",
+    ))
+
+    assert line == "- Gezin: on (nu: Visite van 2026-12-06 18:00:00 tot 2026-12-06 23:00:00)"
+
+
+def test_an_airco_says_what_it_is_doing():
+    from custom_components.battery_management.assistant import describe_state
+
+    line = describe_state(*state(
+        "climate.woonkamer", "heat", friendly_name="Airco Woonkamer", hvac_action="heating",
+        current_temperature=19.5, temperature=21,
+    ))
+
+    assert line == "- Airco Woonkamer: heat (bezig: heating, binnen 19.5 °C, ingesteld op 21 °C)"
+
+
+async def test_the_model_gets_the_units_in_its_question(trading):
+    system = trading()
+    system.hass.states.set(
+        "sensor.airco_outdoor", 4.5, {"friendly_name": "Outdoor", "unit_of_measurement": "°C"}
+    )
+    provider = Answers({"advise": False, "reason": "gewone dag", "hours": None, **knobs()})
+    helper = assistant(system, provider, **{CONF_AI_EXTRA_ENTITIES: ["sensor.airco_outdoor"]})
+
+    await helper.async_advise()
+
+    assert "- Outdoor: 4.5 °C" in provider.asked[0]["prompt"]

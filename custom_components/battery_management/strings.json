@@ -385,7 +385,7 @@
         "data_description": {
           "ai_adviser": "Asks the model for advice and passes it to the knobs. The **Ask AI advice now** button tries it straight away.",
           "ai_schedule": "Every hour gives the best advice. Twice a day (06:05 and 13:35, once tomorrow's prices are in) is easier on a paid API.",
-          "ai_extra_entities": "Entities the model may take into account: the weather forecast, a calendar, the car, guests. May be empty.",
+          "ai_extra_entities": "Entities the model may take into account: an outdoor temperature, the weather forecast, a calendar, the car. Their unit comes along, a weather entity brings the forecast for the coming days and a calendar its event. May be empty.",
           "ai_note": "What the model should always know, in a few sentences. For example: two people, airco's for heating, working from home on Mondays."
         }
       },

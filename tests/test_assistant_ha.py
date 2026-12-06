@@ -738,3 +738,52 @@ def test_the_ai_task_structures_pass_home_assistants_own_checks():
     airco({"switch_off": [], "reason": "niets"})
     with pytest.raises(vol.Invalid):
         airco({"switch_off": ["climate.keuken"], "reason": "niet aangeboden"})
+
+
+async def test_a_weather_entity_brings_the_days_ahead(hass: HomeAssistant, monkeypatch):
+    """Since 2024 a forecast is asked for, not read from an attribute."""
+    from homeassistant.exceptions import ServiceValidationError
+
+    from custom_components.battery_management.const import CONF_AI_EXTRA_ENTITIES
+
+    hass.states.async_set("weather.forecast_home", "cloudy", {
+        "friendly_name": "Weer", "temperature": 5, "temperature_unit": "°C",
+    })
+    offered = {"daily": True}
+
+    async def forecasts(call: ServiceCall):
+        if not offered.get(call.data["type"]):
+            raise ServiceValidationError("not supported")
+        if call.data["type"] == "daily":
+            items = [
+                {"datetime": "2026-12-07T11:00:00+00:00", "condition": "snowy",
+                 "temperature": 1, "templow": -3},
+                {"datetime": "2026-12-08T11:00:00+00:00", "condition": "cloudy",
+                 "temperature": 4, "templow": 0},
+            ]
+        else:
+            items = [
+                {"datetime": f"2026-12-06T{h:02d}:00:00+00:00", "condition": "clear-night",
+                 "temperature": 3 - h % 3}
+                for h in range(18, 24)
+            ]
+        return {"weather.forecast_home": {"forecast": items}}
+
+    hass.services.async_register(
+        "weather", "get_forecasts", forecasts, supports_response=SupportsResponse.ONLY
+    )
+    entry = MockConfigEntry(domain=DOMAIN, options={
+        CONF_AI_PROVIDER: "ollama", CONF_AI_EXTRA_ENTITIES: ["weather.forecast_home"],
+    })
+    entry.add_to_hass(hass)
+    helper = Assistant(hass, entry, Coordinator(), provider=Answers())
+
+    daily = await helper.async_extra_information()
+    offered["daily"], offered["hourly"] = False, True
+    hourly = await helper.async_extra_information()
+
+    assert daily.splitlines()[0] == "- Weer: cloudy (5 °C)"
+    assert daily.splitlines()[1].startswith("  verwachting per dag: ")
+    assert "snowy -3/1 °C" in daily and "cloudy 0/4 °C" in daily
+    assert hourly.splitlines()[1].startswith("  verwachting per uur: ")
+    assert hourly.count("clear-night") == 2          # 18:00 and 21:00

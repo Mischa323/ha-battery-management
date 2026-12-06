@@ -385,7 +385,7 @@
         "data_description": {
           "ai_adviser": "Vraagt het model om advies en geeft het door aan de knoppen. Met de knop **AI-advies nu vragen** kun je het meteen proberen.",
           "ai_schedule": "Elk uur geeft het beste advies. Twee keer per dag (06:05 en 13:35, als de prijzen van morgen binnen zijn) is zuiniger met een betaalde API.",
-          "ai_extra_entities": "Entiteiten waar het model rekening mee mag houden: het weerbericht, een agenda, de auto, gasten. Mag leeg.",
+          "ai_extra_entities": "Entiteiten waar het model rekening mee mag houden: een buitentemperatuur, het weerbericht, een agenda, de auto. De eenheid gaat mee, een weerbericht brengt de verwachting voor de komende dagen mee en een agenda de afspraak. Mag leeg.",
           "ai_note": "Wat het model altijd moet weten, in een paar zinnen. Bijvoorbeeld: twee personen, airco's voor verwarming, thuiswerken op maandag."
         }
       },

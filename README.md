@@ -1864,7 +1864,10 @@ decision every 15 seconds is still the algorithm's; only its inputs move.
    | **Home Assistant AI Task** | an AI Task entity another integration already provides: Ollama, OpenAI, Google, Anthropic. |
 
 2. **Adviser.** Switch it on, hourly or twice a day (06:05 and 13:35), with
-   any extra entities and a note about the house. It does what the blueprint
+   any extra entities and a note about the house. Each extra entity reaches
+   the model with its unit ("Outdoor: 4.5 °C", not "4.5"); a weather entity
+   brings its forecast for the coming days (`weather.get_forecasts`), a
+   calendar its event, an airco what it is doing. It does what the blueprint
    below does: the five knobs, within bounds, shadow until **AI advice
    applied** is on. **Ask AI advice now** tries it straight away.
 3. **Airco's.** The airco's it may propose, the residents, the phone (only
