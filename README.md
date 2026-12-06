@@ -1893,7 +1893,11 @@ before the cheap hours began. So now:
 - the model also says what it wants (`intents`: buy more or less, hold more or
   less, sell more or less), and a knob turned the other way is dropped;
 - buying more is dropped when the context says buying to store does not pay,
-  and holding more when there are no dear hours to hold for;
+  and holding more when there are no dear hours to hold for. Buying more pays
+  only for hours where the packs would otherwise fall short *and* that cost
+  more than the cheapest hour divided by the round trip, plus wear: a
+  shortfall in normal hours, with the peak already covered, is no reason
+  (6 December, 21:20);
 - an advice about buying lasts at least through the cheap stretch it is about,
   one about holding or selling through the dear stretch (never beyond 24 h);
 - a knob set to the owner's own value is no advice and is left out.

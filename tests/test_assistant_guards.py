@@ -242,6 +242,9 @@ async def test_on_a_day_where_it_pays_the_day_goal_stands_and_lasts(trading, mon
     advice is stretched past the cheap hours it is about."""
     system, entry = evening(trading, monkeypatch, tmp_path, dear=0.98)
     co = system.coordinator
+    # a house that needs more in the peak than the packs hold
+    co.draw_profile = {h: 600.0 for h in range(24)} | {15: 15000.0, 16: 15000.0, 17: 15000.0}
+    co.draw_profile_weekend = dict(co.draw_profile)
     assert co.ai_context()["buying"]["pays"] is True
 
     helper = Assistant(system.hass, entry, co, provider=Says(ANSWER_2044),
@@ -287,3 +290,58 @@ async def test_every_answer_is_in_the_logbook(trading, monkeypatch, tmp_path, an
     records = [json.loads(line) for f in tmp_path.iterdir() for line in f.read_text().splitlines()]
     assert [r["action"] for r in records] == [action]
     assert records[0]["provider"] == "test" and "duration_s" in records[0]
+
+
+def morning_peak_prices() -> list[dict]:
+    """Cheap 02:00-05:00, a dear morning peak 05:00-07:00, normal at 0.41 after."""
+    midnight = EVENING.replace(hour=0, minute=0)
+    rows = []
+    for i in range(48):
+        start = midnight + timedelta(hours=i)
+        hour = start.hour
+        value = (0.389 if 2 <= hour < 5 else 0.98 if 5 <= hour < 7 else 0.41) if i >= 24 else 0.41
+        rows.append({"start": start.isoformat(), "end": (start + timedelta(hours=1)).isoformat(),
+                     "value": value})
+    return rows
+
+
+async def test_the_2120_advice_a_shortfall_in_normal_hours_buys_nothing(
+    trading, monkeypatch, tmp_path
+):
+    """21:20, 6 December: 'een tekort van 15.62 kWh in normale uren', and the
+    day goal up. The peak was dear enough to pass the old check, but the packs
+    covered it; the shortfall was all at 0.41, and a kWh bought at 0.39 costs
+    0.53 by the time it comes back out."""
+    system, entry = evening(trading, monkeypatch, tmp_path)
+    system.hass.states.set(PRICE_SENSOR, 0.41, {"raw_today": morning_peak_prices()})
+    co = system.coordinator
+    co.draw_profile = {h: 1500.0 for h in range(24)}
+    co.draw_profile_weekend = dict(co.draw_profile)
+    context = co.ai_context()
+    assert context["short_kwh_by_role"]["dear"] == 0.0
+    assert context["short_kwh_by_role"]["normal"] > 10
+    assert context["buying"]["pays"] is False
+    assert "de dure uren haalt hij al. Extra inkopen loont dus NIET." in context["buying"]["says"]
+
+    answer = {**ANSWER_2044, "price_margin": None,
+              "reason": "Er is een tekort van 15.62 kWh in normale uren en de accu is slechts "
+                        "44% geladen. Het is goedkoper om nu in te kopen dan later."}
+    helper = Assistant(system.hass, entry, co, provider=Says(answer), logbook_dir=str(tmp_path))
+    await helper.async_advise()
+
+    assert co.advice_report()["state"] == "none"
+    assert helper.report()["last_dropped"] == ["day_goal 25 weggelaten: meer inkopen loont niet"]
+
+
+async def test_nowhere_short_says_so(trading, monkeypatch, tmp_path):
+    system, _ = evening(trading, monkeypatch, tmp_path, dear=0.98)
+    co = system.coordinator
+    co.draw_profile = {h: 300.0 for h in range(24)}
+    co.draw_profile_weekend = dict(co.draw_profile)
+
+    buying = co.ai_context()["buying"]
+
+    assert buying["pays"] is False
+    assert buying["says"].endswith("De accu schiet nergens tekort, dus extra inkopen loont NIET.")
+    assert buying["short_worth_buying_kwh"] == 0
+

@@ -1213,12 +1213,20 @@ class BatteryCoordinator:
         return context
 
     def _buying_conclusion(self, rows: list[dict]) -> dict:
-        """Does buying to store pay in the hours ahead? Worked out, in words.
+        """Does buying more to store pay in the hours ahead? Worked out, in words.
 
         A kWh bought comes back as `round_trip` of a kWh and wears the packs
-        on the way, so it pays only where a later hour costs at least
-        price / round trip + wear. The model is told the cheapest hour, that
-        break-even, and the dearest hour after it - and the verdict.
+        on the way, so it is worth something only in an hour that costs at
+        least price / round trip + wear - and only where the packs would
+        otherwise fall short: an hour they already cover gains nothing from
+        more in them.
+
+        6 December, 21:20: "een tekort van 15.62 kWh in normale uren", and the
+        day goal up - which passed, because the evening peak was dear enough.
+        But the packs covered the peak; the shortfall was all in hours at
+        0.41, and a kWh bought at 0.39 costs 0.53 by the time it comes back
+        out. So the verdict is taken over the hours that are short, not the
+        dearest hour there is.
         """
         round_trip = self.round_trip()
         wear = self.battery_wear() or 0.0
@@ -1236,20 +1244,48 @@ class BatteryCoordinator:
             return out
         dearest = max(later, key=lambda h: h["price"])
         break_even = cheapest["price"] / round_trip + wear
-        pays = dearest["price"] >= break_even
+        short = [h for h in later if (h.get("short_kwh") or 0.0) > 0.05]
+        worth = [h for h in short if h["price"] >= break_even]
+        known = any(h.get("short_kwh") is not None for h in later)
+        head = (
+            f"Inkopen in het goedkoopste uur ({_day_nl(cheapest['day'])} {cheapest['hour']}, "
+            f"EUR {cheapest['price']:.2f}) loont alleen voor uren die minstens EUR "
+            f"{break_even:.2f} kosten: van elke kWh komt maar {round_trip * 100:.0f} % terug "
+            f"en de accu slijt. "
+        )
+        if not known:
+            # no forecast of the packs: the prices alone, as before
+            pays = dearest["price"] >= break_even
+            tail = (
+                f"Het duurste uur daarna kost EUR {dearest['price']:.2f} "
+                f"({_day_nl(dearest['day'])} {dearest['hour']}), dus extra inkopen "
+                + ("kan lonen." if pays else "loont NIET.")
+            )
+        elif worth:
+            pays = True
+            kwh = sum(h["short_kwh"] for h in worth)
+            tail = (
+                f"In {len(worth)} uur dat duurder is dan dat schiet de accu {kwh:.1f} kWh "
+                f"tekort (vanaf {_day_nl(worth[0]['day'])} {worth[0]['hour']}), dus extra "
+                f"inkopen om dat te dekken loont."
+            )
+        elif short:
+            pays = False
+            top = max(h["price"] for h in short)
+            tail = (
+                f"De accu schiet alleen tekort in uren die minder kosten (hoogstens EUR "
+                f"{top:.2f}); de dure uren haalt hij al. Extra inkopen loont dus NIET."
+            )
+        else:
+            pays = False
+            tail = "De accu schiet nergens tekort, dus extra inkopen loont NIET."
         out.update({
             "cheapest": {"day": cheapest["day"], "hour": cheapest["hour"], "price": cheapest["price"]},
             "break_even_eur_kwh": round(break_even, 3),
             "dearest_after": {"day": dearest["day"], "hour": dearest["hour"], "price": dearest["price"]},
+            "short_worth_buying_kwh": round(sum(h["short_kwh"] for h in worth), 2) if known else None,
             "pays": pays,
-            "says": (
-                f"Inkopen in het goedkoopste uur ({_day_nl(cheapest['day'])} {cheapest['hour']}, "
-                f"EUR {cheapest['price']:.2f}) loont alleen als de stroom later minstens "
-                f"EUR {break_even:.2f} kost: van elke kWh komt maar {round_trip * 100:.0f} % terug "
-                f"en de accu slijt. Het duurste uur daarna kost EUR {dearest['price']:.2f} "
-                f"({_day_nl(dearest['day'])} {dearest['hour']}), dus extra inkopen om op te slaan "
-                + ("loont." if pays else "loont NIET.")
-            ),
+            "says": head + tail,
         })
         return out
 
