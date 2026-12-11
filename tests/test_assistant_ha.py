@@ -9,6 +9,7 @@ off comes back exactly as it was.
 """
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
 import pytest
@@ -842,3 +843,43 @@ async def test_the_airco_question_knows_when_people_come_home(hass: HomeAssistan
     await helper._airco_tick()
 
     assert "09-17 u meestal niemand thuis" in provider.asked[0]["prompt"]
+
+
+async def test_assist_offers_the_chat_agent_and_it_answers(hass: HomeAssistant, aioclient_mock):
+    """Through Home Assistant's own conversation API, as the app and the card do."""
+    pytest.importorskip("hassil")
+    from homeassistant.components import conversation
+    from homeassistant.core import Context
+    from homeassistant.setup import async_setup_component
+
+    # always loaded in a real install; the conversation integration needs it
+    assert await async_setup_component(hass, "homeassistant", {})
+    entry = await _create_entry(hass, unit_count=1)
+    aioclient_mock.get(f"{OLLAMA}/api/tags", json={"models": [{"name": "qwen2.5:14b-instruct"}]})
+    aioclient_mock.post(f"{OLLAMA}/api/chat", json={"done": True, "message": {"content": json.dumps({
+        "ok": True, "answer": "Tot 23:00 levert de accu aan het huis.", "action": "none",
+        "hours": None, "minimum_charge": None, "sell_floor": None, "trade_margin": None,
+        "price_margin": None, "day_goal": None,
+    })}})
+    result = await choose(hass, entry, "ollama")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_AI_URL: OLLAMA}
+    )
+    await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_AI_MODEL: "qwen2.5:14b-instruct"}
+    )
+    await hass.async_block_till_done()
+
+    agent = next(
+        state.entity_id for state in hass.states.async_all("conversation")
+        if "battery_management" in state.entity_id
+    )
+    answer = await conversation.async_converse(
+        hass, "Wanneer ontlaad je vanavond?", None, Context(), language="nl", agent_id=agent
+    )
+
+    assert answer.response.speech["plain"]["speech"] == "Tot 23:00 levert de accu aan het huis."
+    assert answer.conversation_id
+    asked = aioclient_mock.mock_calls[-1][2]
+    assert "Vraag van de eigenaar: Wanneer ontlaad je vanavond?" in asked["messages"][1]["content"]
+    assert hass.states.get("sensor.battery_management_plan_in_words") is not None

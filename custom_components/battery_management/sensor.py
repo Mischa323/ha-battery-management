@@ -73,6 +73,7 @@ async def async_setup_entry(
             AiAdviceSensor(coordinator, entry),
             AiAssistantSensor(coordinator, entry),
             AiProfileSensor(coordinator, entry),
+            PlanWordsSensor(coordinator, entry),
         ]
         + [
             entity
@@ -937,6 +938,8 @@ class AiAssistantSensor(_BaseSensor):
 
     _attr_translation_key = "ai_assistant"
     _attr_device_class = SensorDeviceClass.ENUM
+    # the history is for the card, not for the database
+    _unrecorded_attributes = frozenset({"history", "last_answer"})
     _attr_options = list(ASSISTANT_STATES)
     _attr_icon = "mdi:robot-happy-outline"
 
@@ -986,6 +989,33 @@ class AiProfileSensor(_BaseSensor):
     def extra_state_attributes(self) -> dict:
         assistant = self.coordinator.assistant
         return assistant.profile_report() if assistant is not None else {}
+
+
+class PlanWordsSensor(_BaseSensor):
+    """What the packs will do, hour by hour, in words (11 December).
+
+    The state is what they do this hour - "levert aan het huis", "houdt vast
+    voor de piek van 17:00", "laadt van het net" - and the attributes the
+    stretches of the next 24 hours, and the same as one sentence.
+    """
+
+    _attr_translation_key = "plan_words"
+    _attr_icon = "mdi:text-box-outline"
+    # the stretches change every quarter: not worth a row in the database each time
+    _unrecorded_attributes = frozenset({"blocks", "text"})
+
+    def __init__(self, coordinator, entry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_plan_words"
+
+    @property
+    def native_value(self) -> str | None:
+        return (self.coordinator.plan_words().get("now") or "")[:255] or None
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        words = self.coordinator.plan_words()
+        return {"blocks": words.get("blocks"), "text": words.get("text")}
 
 
 class UnitTargetSensor(_BaseSensor):

@@ -35,6 +35,7 @@ const EXPECTED = [
   "battery-management-forecast-card",
   "battery-management-trade-card",
   "battery-management-savings-card",
+  "battery-management-ai-card",
 ];
 check("every element defined",
   EXPECTED.every((t) => defined.has(t)) && defined.size === EXPECTED.length,

@@ -76,8 +76,10 @@ actions:
 
         Wat je mag bijstellen (laat leeg wat niet hoeft te veranderen):
 
-        - minimum_charge (0-80 %): wat de accu vasthoudt voor de piek. Hoger
-        als er een uitzonderlijk dure piek komt die de accu anders niet haalt.
+        - minimum_charge (0-80 %): tot hoe ver de accu voor de piek wordt
+        bijgeladen in de goedkoopste uren, ook als dat niet loont. Hoger = meer
+        inkopen, alleen als er een uitzonderlijk dure piek komt die de accu
+        anders niet haalt.
 
         - sell_floor (20-100 %): tot hoe ver verkopen aan het net mag. Hoger
         (100 = niet verkopen) als het huis de stroom later zelf duurder nodig

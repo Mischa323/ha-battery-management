@@ -82,14 +82,39 @@ def test_buying_less_is_fine_whatever_it_pays():
     assert kept == {"day_goal": 10.0}
 
 
-def test_holding_more_needs_dear_hours_to_hold_for():
-    soon = datetime(2026, 12, 7, 16, tzinfo=timezone.utc)
-    dropped, notes = vet_advice({"minimum_charge": 60}, ["meer_vasthouden"], OWN, context())
-    kept, _ = vet_advice({"minimum_charge": 60}, ["meer_vasthouden"], OWN,
-                         context(windows=[window("dear", soon, soon + timedelta(hours=3))]))
+def test_minimum_charge_is_a_purchase_like_the_day_goal():
+    """11 December: minimum charge is a level the packs are bought up to before
+    the peak, whether or not it pays - not something held. Told it held energy,
+    the model kept raising it to 30 while it meant to buy less."""
+    # 8 December, 03:05: "minder inkopen", and minimum charge up to 30
+    kept, notes = vet_advice({"minimum_charge": 30, "day_goal": 15}, ["minder_inkopen"],
+                             OWN, context(pays=False))
+    assert kept == {"day_goal": 15.0}
+    assert notes == [
+        "minimum_charge 30 weggelaten: dat is meer_inkopen, en de bedoeling was minder_inkopen"
+    ]
 
-    assert dropped == {} and "geen dure uren" in notes[0]
+    # 10 December: both down, buying less - both stand
+    kept, notes = vet_advice({"minimum_charge": 20, "day_goal": 15}, ["minder_inkopen"],
+                             OWN, context(pays=False))
+    assert kept == {"minimum_charge": 20.0, "day_goal": 15.0} and notes == []
+
+
+def test_raising_the_minimum_charge_needs_buying_to_pay():
+    dropped, notes = vet_advice({"minimum_charge": 60}, ["meer_inkopen"], OWN, context(pays=False))
+    kept, _ = vet_advice({"minimum_charge": 60}, ["meer_inkopen"], OWN, context(pays=True))
+
+    assert dropped == {} and notes == ["minimum_charge 60 weggelaten: meer inkopen loont niet"]
     assert kept == {"minimum_charge": 60.0}
+
+
+def test_holding_is_no_longer_an_intent():
+    """There is no knob that only holds; an old answer asking for it turns nothing."""
+    from custom_components.battery_management.assistant import ADVISER_FIELDS, INTENTS
+
+    assert INTENTS == ("meer_inkopen", "minder_inkopen", "meer_verkopen", "minder_verkopen")
+    (intents,) = [f for f in ADVISER_FIELDS if f.name == "intents"]
+    assert intents.options == INTENTS
 
 
 def test_selling_less_is_both_a_higher_floor_and_a_higher_margin():
@@ -121,13 +146,24 @@ def test_an_advice_to_buy_lasts_through_the_cheap_hours():
     assert note == "verlengd tot na het goedkope blok (06:00)"
 
 
-def test_an_advice_to_hold_lasts_through_the_dear_hours():
+def test_an_advice_to_sell_less_lasts_through_the_dear_hours():
     now = datetime(2026, 12, 6, 6, tzinfo=timezone.utc)
     dear = window("dear", now.replace(hour=15), now.replace(hour=18))
 
-    until, _ = advice_until({"minimum_charge": 60}, 2, context(windows=[dear]), now)
+    until, _ = advice_until({"sell_floor": 80}, 2, context(windows=[dear]), now)
 
     assert until == now.replace(hour=18)
+
+
+def test_an_advice_on_the_minimum_charge_lasts_through_the_cheap_hours():
+    now = datetime(2026, 12, 6, 20, tzinfo=timezone.utc)
+    cheap = window("cheap", now.replace(hour=2) + timedelta(days=1),
+                   now.replace(hour=5) + timedelta(days=1))
+
+    until, note = advice_until({"minimum_charge": 20}, 2, context(windows=[cheap]), now)
+
+    assert until == now.replace(hour=5) + timedelta(days=1)
+    assert note == "verlengd tot na het goedkope blok (05:00)"
 
 
 def test_never_longer_than_a_day():

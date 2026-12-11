@@ -562,6 +562,9 @@
       },
       "ai_profile": {
         "name": "AI house profile"
+      },
+      "plan_words": {
+        "name": "Plan in words"
       }
     },
     "select": {
@@ -628,6 +631,11 @@
       },
       "ai_ask": {
         "name": "Ask AI advice now"
+      }
+    },
+    "conversation": {
+      "chat": {
+        "name": "AI chat"
       }
     }
   },

@@ -3519,6 +3519,373 @@ defineCard("battery-management-savings-card", BatteryManagementSavingsCard, {
 });
 
 /**
+ * The AI assistant on one card (11 December): what it advises and why, what the
+ * checks left out, when the packs charge and discharge, what it learned about
+ * the house, the history of what it did - and a chat to ask it anything.
+ *
+ * "en een ha ai dashboard maken" / "ik wil ook een history zien wat de ai gedaan
+ * heeft". Every entity is found by what it carries, not by its id: ids follow
+ * the translated names and the area ("sensor.meterkast_battery_management_…").
+ */
+const AI_KNOBS = {
+  minimum_charge: ["Minimaal laden", "%"],
+  sell_floor: ["Verkopen tot", "%"],
+  trade_margin: ["Minimale winst verkopen", "€/kWh"],
+  price_margin: ["Prijsmarge inkopen", "€/kWh"],
+  day_goal: ["Dagdoel", "kWh"],
+};
+const AI_ACTIONS = {
+  advice: "advies", no_advice: "geen advies", refused: "geweigerd", error: "fout",
+  owner_holds: "jouw aanpassing geldt nog", answered: "antwoord", set: "aangepast",
+  cleared: "teruggezet", unchanged: "niets veranderd", nothing_to_clear: "niets om terug te zetten",
+  asked_phone: "vraag op je telefoon", nothing: "niets uitzetten", ja: "ja, uit",
+  nee: "nee", no_answer: "geen antwoord", switched_off: "uitgezet", restored: "teruggezet",
+};
+const AI_JOBS = { advice: "Adviseur", chat: "Chat", airco: "Airco's", download: "Download" };
+const AI_STATES = {
+  off: "Uit", ready: "Klaar", busy: "Bezig", downloading: "Model downloaden", error: "Fout",
+  none: "Geen advies", shadow: "Schaduw (getoond, niet toegepast)", live: "Toegepast",
+};
+const AI_PLAN_COLOUR = {
+  laadt: "#089408", levert: "var(--info-color, #039be5)", houdt: "var(--warning-color, #ff9800)",
+  verkoopt: "#8e44ad", accu: "var(--disabled-text-color, #8a8a8a)",
+};
+
+function findAiEntities(hass) {
+  const found = {};
+  const states = (hass && hass.states) || {};
+  for (const [id, st] of Object.entries(states)) {
+    const a = (st && st.attributes) || {};
+    if (!id.startsWith("sensor.")) continue;
+    if ("bounds" in a && "effective" in a && "own" in a) found.advice = id;
+    else if ("provider" in a && "airco_off" in a) found.assistant = id;
+    else if ("presence_shared" in a) found.profile = id;
+    else if ("blocks" in a && "text" in a) found.words = id;
+  }
+  const reg = (hass && hass.entities) || {};
+  for (const [id, entry] of Object.entries(reg)) {
+    if (!entry || entry.platform !== "battery_management" || !states[id]) continue;
+    if (id.startsWith("conversation.")) found.chat = id;
+    else if (id.startsWith("switch.") && entry.translation_key === "ai_advice") found.apply = id;
+    else if (id.startsWith("button.") && entry.translation_key === "ai_ask") found.ask = id;
+  }
+  // older frontends expose no registry: fall back on the ids
+  for (const id of Object.keys(states)) {
+    if (!found.chat && id.startsWith("conversation.") && id.includes("battery_management")) found.chat = id;
+    if (!found.apply && id.startsWith("switch.") && /ai_advi(ce|es)_(applied|toepassen)/.test(id)) found.apply = id;
+    if (!found.ask && id.startsWith("button.") && /(ask_ai_advice|ai_advies_nu)/.test(id)) found.ask = id;
+  }
+  return found;
+}
+
+/** One knob's value as the owner reads it. */
+function aiValue(knob, value) {
+  const [, unit] = AI_KNOBS[knob] || [knob, ""];
+  if (value === null || value === undefined) return "—";
+  const number = Number(value);
+  return unit === "€/kWh"
+    ? `€ ${number.toFixed(2).replace(".", ",")}`
+    : `${number.toLocaleString("nl-NL")} ${unit}`;
+}
+
+/** "13:05" from an ISO time, in the reader's own zone. */
+function aiTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d)) return "";
+  return d.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
+}
+
+/** A line of history: when, who, what, and why. */
+function aiHistoryLine(item) {
+  const job = AI_JOBS[item.job] || item.job || "";
+  const what = AI_ACTIONS[item.action] || item.action || "";
+  let line = `${item.time || ""} · ${job}: ${what}`;
+  if (item.advice && typeof item.advice === "object") {
+    line += " — " + Object.entries(item.advice)
+      .map(([k, v]) => `${(AI_KNOBS[k] || [k])[0].toLowerCase()} ${aiValue(k, v)}`)
+      .join(", ");
+    if (item.until) line += ` tot ${aiTime(item.until)}`;
+    if (item.job === "advice") line += item.applied ? " (toegepast)" : " (schaduw)";
+  }
+  if (item.chosen && item.chosen.length) line += " — " + item.chosen.join(", ");
+  return line;
+}
+
+class BatteryManagementAiCard extends HTMLElement {
+  setConfig(config) {
+    if (!config) throw new Error("Invalid configuration");
+    this._config = config;
+    this._built = false;
+    this._messages = [];
+    this._conversation = null;
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._built) this._build();
+    this._update();
+  }
+
+  static getStubConfig() {
+    return { type: "custom:battery-management-ai-card" };
+  }
+
+  getCardSize() {
+    return 12;
+  }
+
+  _ids() {
+    return { ...findAiEntities(this._hass), ...this._config };
+  }
+
+  _state(key) {
+    const id = this._ids()[key];
+    return id && this._hass ? this._hass.states[id] : undefined;
+  }
+
+  _build() {
+    const c = this._config;
+    this.innerHTML =
+      '<ha-card header="' + esc(c.title || "AI-assistent") + '">' +
+      `<style>
+          .aic { padding: 4px 16px 16px; }
+          .aic .muted { color: var(--secondary-text-color); }
+          .aic h4 { margin:16px 0 6px; font-size:.8em; font-weight:600;
+                    text-transform:uppercase; letter-spacing:.04em;
+                    color: var(--secondary-text-color); }
+          .aic .head { font-size:1.1em; font-weight:600; }
+          .aic .note { font-size:.88em; margin:4px 0 0; }
+          .aic .row { display:flex; justify-content:space-between; gap:12px;
+                      padding:3px 0; font-variant-numeric: tabular-nums; }
+          .aic .row .new { font-weight:600; }
+          .aic .row > span:first-child { white-space:nowrap; }
+          .aic .drop { font-size:.85em; color: var(--secondary-text-color); margin:2px 0; }
+          .aic .buttons { display:flex; gap:8px; margin:10px 0 2px; flex-wrap:wrap; }
+          .aic button { padding:6px 12px; border-radius:8px; cursor:pointer; font: inherit;
+                    border:1px solid var(--divider-color); background: var(--card-background-color);
+                    color: inherit; }
+          .aic button.on { background: var(--primary-color); color:#fff; border-color: var(--primary-color); }
+          .aic .block { display:flex; gap:8px; align-items:baseline; padding:2px 0; font-size:.92em; }
+          .aic .dot { width:10px; height:10px; border-radius:50%; flex:0 0 10px; margin-top:4px; }
+          .aic .when { flex:0 0 auto; min-width:7.5em; font-variant-numeric: tabular-nums;
+                    color: var(--secondary-text-color); }
+          .aic .hist { font-size:.88em; padding:5px 0; border-bottom:1px solid var(--divider-color); }
+          .aic .hist .why { color: var(--secondary-text-color); margin-top:2px; }
+          .aic .chat { border:1px solid var(--divider-color); border-radius:10px; padding:8px;
+                    max-height: 320px; overflow-y:auto; }
+          .aic .msg { margin:4px 0; padding:6px 10px; border-radius:10px; max-width:85%;
+                    white-space:pre-wrap; }
+          .aic .msg.me { margin-left:auto; background: var(--primary-color); color:#fff; }
+          .aic .msg.ai { background: var(--secondary-background-color, rgba(127,127,127,.12)); }
+          .aic .ask { display:flex; gap:8px; margin-top:8px; }
+          .aic .ask input { flex:1 1 auto; padding:8px; border-radius:8px; font: inherit;
+                    border:1px solid var(--divider-color); background: var(--card-background-color);
+                    color: inherit; }
+        </style>
+        <div class="aic">
+          <div class="head" id="aihead">—</div>
+          <div class="muted note" id="aistatus"></div>
+          <div class="buttons" id="aibuttons"></div>
+          <h4>Advies</h4>
+          <div id="aiadvice"></div>
+          <h4>Wanneer laadt en ontlaadt de accu</h4>
+          <div id="aiplan"></div>
+          <h4>Wat hij over het huis geleerd heeft</h4>
+          <div id="aiprofile"></div>
+          <h4>Chat</h4>
+          <div class="chat" id="aichat"></div>
+          <div class="ask">
+            <input id="aichatin" type="text" placeholder="Vraag iets, bijv. waarom laad je vannacht?">
+            <button data-act="send">Stuur</button>
+          </div>
+          <h4>Geschiedenis</h4>
+          <div id="aihistory"></div>
+        </div>
+      </ha-card>`;
+    this._onClick = (ev) => {
+      const target = ev && ev.target;
+      const button = target && target.closest ? target.closest("[data-act]") : target;
+      const act = button && button.dataset && button.dataset.act;
+      if (act) this._act(act);
+    };
+    this._onKey = (ev) => {
+      if (ev && ev.key === "Enter" && ev.target && ev.target.id === "aichatin") this._act("send");
+    };
+    if (typeof this.addEventListener === "function") {
+      this.addEventListener("click", this._onClick);
+      this.addEventListener("keydown", this._onKey);
+    }
+    this._built = true;
+  }
+
+  _act(act) {
+    const ids = this._ids();
+    const hass = this._hass;
+    if (!hass) return;
+    if (act === "ask" && ids.ask) hass.callService("button", "press", { entity_id: ids.ask });
+    if (act === "apply" && ids.apply) {
+      const on = (hass.states[ids.apply] || {}).state === "on";
+      hass.callService("switch", on ? "turn_off" : "turn_on", { entity_id: ids.apply });
+    }
+    if (act === "send") {
+      const input = this.querySelector("#aichatin");
+      const text = input && String(input.value || "").trim();
+      if (text) {
+        input.value = "";
+        return this.ask(text);
+      }
+    }
+  }
+
+  /** Put a question to the chat agent, as Assist would. */
+  async ask(text) {
+    const agent = this._ids().chat;
+    this._messages.push({ who: "me", text });
+    if (!agent || typeof this._hass.callWS !== "function") {
+      this._messages.push({ who: "ai", text: "De AI-chat is (nog) niet beschikbaar. Staat er een verbinding ingesteld onder Configureren → AI-assistent?" });
+      this._renderChat();
+      return;
+    }
+    this._messages.push({ who: "ai", text: "…", pending: true });
+    this._renderChat();
+    let reply;
+    try {
+      const result = await this._hass.callWS({
+        type: "conversation/process",
+        text,
+        agent_id: agent,
+        conversation_id: this._conversation,
+        language: this._hass.language || "nl",
+      });
+      this._conversation = result && result.conversation_id || this._conversation;
+      const speech = result && result.response && result.response.speech;
+      reply = (speech && speech.plain && speech.plain.speech) || "Geen antwoord.";
+    } catch (err) {
+      reply = `Dat lukte niet: ${err && err.message ? err.message : err}`;
+    }
+    this._messages = this._messages.filter((m) => !m.pending);
+    this._messages.push({ who: "ai", text: reply });
+    this._messages = this._messages.slice(-30);
+    this._renderChat();
+  }
+
+  _renderChat() {
+    const box = this.querySelector("#aichat");
+    if (!box) return;
+    box.innerHTML = this._messages.length
+      ? this._messages.map((m) => `<div class="msg ${m.who}">${esc(m.text)}</div>`).join("")
+      : '<div class="muted note">Vraag bijvoorbeeld: wanneer ontlaad je vandaag? Waarom adviseerde je dat? Zet minimaal laden tot morgen op 40%.</div>';
+    if ("scrollTop" in box) box.scrollTop = box.scrollHeight || 0;
+  }
+
+  _update() {
+    const el = (id) => this.querySelector("#" + id);
+    const ids = this._ids();
+    const assistant = this._state("assistant");
+    const advice = this._state("advice");
+    const a = (assistant && assistant.attributes) || {};
+    const v = (advice && advice.attributes) || {};
+
+    // who answers, and how it went
+    el("aihead").textContent = assistant
+      ? `${AI_STATES[assistant.state] || assistant.state}` +
+        (a.provider && a.provider !== "none" ? ` · ${a.provider} · ${a.model || ""}` : "")
+      : "Geen AI-assistent gevonden";
+    const status = [];
+    if (a.last_asked) status.push(`laatst gevraagd ${aiTime(a.last_asked)}` +
+      (a.last_duration_s ? ` (${String(a.last_duration_s).replace(".", ",")} s)` : ""));
+    if (a.last_error) status.push(`fout: ${a.last_error}`);
+    if (a.download_progress !== null && a.download_progress !== undefined) status.push(`model downloaden ${a.download_progress}%`);
+    el("aistatus").textContent = status.join(" · ");
+
+    const apply = ids.apply && this._hass.states[ids.apply];
+    el("aibuttons").innerHTML =
+      (ids.ask ? '<button data-act="ask">Vraag nu advies</button>' : "") +
+      (apply ? `<button data-act="apply" class="${apply.state === "on" ? "on" : ""}">` +
+        `AI-advies toepassen: ${apply.state === "on" ? "aan" : "uit"}</button>` : "");
+
+    // the advice standing, beside the owner's own values
+    let html = "";
+    if (advice) {
+      const values = v.values || {};
+      html += `<div class="note"><b>${esc(AI_STATES[advice.state] || advice.state)}</b>` +
+        (v.source === "chat" ? " — via de chat" : "") +
+        (v.until ? ` · tot ${esc(aiTime(v.until))}` : "") + "</div>";
+      for (const [knob, [name]] of Object.entries(AI_KNOBS)) {
+        const own = (v.own || {})[knob];
+        const advised = values[knob];
+        if (advised === undefined && !Object.keys(values).length) continue;
+        html += `<div class="row"><span>${esc(name)}</span><span>${esc(aiValue(knob, own))}` +
+          (advised !== undefined ? ` → <span class="new">${esc(aiValue(knob, advised))}</span>` : "") +
+          "</span></div>";
+      }
+      if (v.reason) html += `<div class="note">${esc(v.reason)}</div>`;
+    }
+    if (a.last_reason && (!advice || advice.state === "none")) {
+      html += `<div class="note muted">Laatste antwoord: ${esc(a.last_reason)}</div>`;
+    }
+    for (const d of a.last_dropped || []) html += `<div class="drop">✕ ${esc(d)}</div>`;
+    el("aiadvice").innerHTML = html || '<div class="muted note">Nog geen advies.</div>';
+
+    // when the packs charge and discharge
+    const words = this._state("words");
+    const blocks = (words && words.attributes && words.attributes.blocks) || [];
+    el("aiplan").innerHTML = blocks.length
+      ? blocks.map((b) => {
+          const colour = AI_PLAN_COLOUR[String(b.what).split(" ")[0]] || "var(--divider-color)";
+          return `<div class="block"><span class="dot" style="background:${colour}"></span>` +
+            `<span class="when">${b.day === "tomorrow" ? "morgen " : ""}${esc(b.from)}–${esc(b.to)}</span>` +
+            `<span>${esc(b.what)}</span></div>`;
+        }).join("")
+      : '<div class="muted note">Nog geen plan.</div>';
+
+    // what it learned
+    const profile = this._state("profile");
+    const p = (profile && profile.attributes) || {};
+    let learned = "";
+    if (p.presence) learned += `<div class="note">${esc(p.presence)}</div>`;
+    if (p.airco) learned += `<div class="note">${esc(p.airco)}</div>`;
+    const diary = Object.entries(p.diary || {}).reverse();
+    for (const [day, entry] of diary) {
+      const imp = (entry.import_kwh || {}).dear || 0;
+      learned += `<div class="row"><span>${esc(day.slice(8, 10) + "-" + day.slice(5, 7))}</span>` +
+        `<span>dure uren ${esc(Number(imp).toFixed(1).replace(".", ","))} kWh uit het net` +
+        (entry.soc_at_dear !== null && entry.soc_at_dear !== undefined
+          ? ` · accu bij begin ${esc(entry.soc_at_dear)}%, laagste ${esc(entry.lowest_in_dear)}%` : "") +
+        "</span></div>";
+    }
+    el("aiprofile").innerHTML = learned || '<div class="muted note">Nog niets geleerd: dat begint de eerste nacht.</div>';
+
+    // what it did
+    const history = (a.history || []).slice().reverse();
+    el("aihistory").innerHTML = history.length
+      ? history.map((h) =>
+          `<div class="hist"><div>${esc(aiHistoryLine(h))}</div>` +
+          (h.question ? `<div class="why">Jij: ${esc(h.question)}</div>` : "") +
+          (h.reply ? `<div class="why">AI: ${esc(h.reply)}</div>` : "") +
+          (h.reason && !h.reply ? `<div class="why">${esc(h.reason)}</div>` : "") +
+          (h.dropped || []).map((d) => `<div class="why">✕ ${esc(d)}</div>`).join("") +
+          (h.error ? `<div class="why">fout: ${esc(h.error)}</div>` : "") +
+          "</div>").join("")
+      : '<div class="muted note">Nog niets gedaan.</div>';
+
+    if (!this._chatShown) {
+      this._renderChat();
+      this._chatShown = true;
+    }
+  }
+}
+
+defineCard("battery-management-ai-card", BatteryManagementAiCard, {
+  type: "battery-management-ai-card",
+  name: "Battery Management AI",
+  description:
+    "The AI assistant: its advice and why, when the packs charge and discharge, what it learned, its history, and a chat.",
+  preview: false,
+});
+
+/**
  * One line that answers "did this arrive in time, and did it work".
  *
  * Also left on `window.batteryManagementCardBoot`, so it can be read back
@@ -3534,6 +3901,7 @@ window.batteryManagementCardBoot = {
     "battery-management-plan-card",
     "battery-management-trade-card",
     "battery-management-savings-card",
+    "battery-management-ai-card",
   ].filter((tag) => !!customElements.get(tag)),
   advertised: (window.customCards || [])
     .map((c) => c.type)

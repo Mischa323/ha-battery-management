@@ -877,6 +877,7 @@ capped — that would be throwing sun away.
 | **Standby load** | What the house draws while everyone sleeps, in W: last night's lowest five minutes between 01:00 and 05:00, meter plus packs. The attributes add when that was (`lowest_at`), the `night_average_w`, the `average_7_nights_w`, what it comes to in a year (`per_year_kwh`), `tonight_lowest_w` while the night is being measured, and the last 30 nights in `history`. See [Standby load](#standby-load-sluipverbruik). | never (unknown until the first night) |
 | **Smart trading status** | `selling`, `would_sell` (shadow), `waiting`, `off` or `not_dynamic`. The attributes carry the three prices it weighed — `export_value_eur_kwh`, `refill_eur_kwh`, `wear_eur_kwh` — the `margin_eur_kwh` they come to, and `why` it is not selling. | never |
 | **AI assistant** | `off`, `ready`, `busy`, `downloading` (Ollama fetching the model) or `error`. The attributes carry the `provider` and `model`, whether the `adviser` and `airco` steward are on, `last_asked`, `last_reason`, `last_answer`, `last_dropped` (what the checks left out, and why), `last_duration_s`, `last_error`, `download_progress`, and what the airco steward is asking (`airco_question`) or has switched off (`airco_off`). See [Advice from a local language model](#advice-from-a-local-language-model). | never |
+| **Plan in words** | What the packs do this hour, in words: *levert aan het huis*, *houdt vast voor de piek van 17:00 (het net levert het huis)*, *laadt van het net*, *verkoopt aan het net*, *accu leeg: het net levert het huis*. The attributes carry the stretches of the next 24 hours (`blocks`: day, from, to, what, mean price) and the same as one sentence (`text`). | when there are no prices |
 | **AI house profile** | When the house's patterns were last worked out. The attributes are what the model reads: `presence` (when somebody is home, in words, and `presence_shared`), `airco` (running hours against the outdoor temperature), the hour-by-hour figures behind them, and the `diary` of the last seven days. | until the first night |
 | **Expected charge** | The charge the forecast expected for now, three hours before — its history is the expected line, to set beside the packs' own charge. Attributes: `actual_soc`, `deviation` (points above or below), `lead_hours`. | nothing taken down for now yet (unknown) |
 | **Plan** | Today's cheap and dear hours with their prices, plus the numbers the ceiling was computed from, all in attributes. The series (`hours`, `forecast`, `cheap_hours`, `dear_hours`) are kept out of the recorder: two days of quarters is some 50 kB, and it takes 16. Its `hours` attribute is the whole series, each slot carrying the `role` it belongs to — `cheap`, `dear` or `normal` — which is what the card's chart is drawn from. | never |
@@ -1832,7 +1833,7 @@ decision every 15 seconds is still the algorithm's; only its inputs move.
 | `price_margin` | 0 – 0.10 EUR/kWh | what a purchase must clear |
 | `trade_margin` | 0 – 0.20 EUR/kWh | what a sale must earn |
 | `sell_floor` | 20 – 100 % | how far selling may empty the packs |
-| `minimum_charge` | 0 – 80 % | what is kept for the peak (*Minimum charge*) |
+| `minimum_charge` | 0 – 80 % | the level bought up to before the peak, whether or not it pays (*Minimum charge*) |
 | `day_goal` | 0 – 60 kWh | the day goal |
 
 - **Your own values stay.** The sliders keep showing what you set. An advice
@@ -1890,10 +1891,13 @@ margin - which buys *less* - and the day goal, on a night where buying at 0.39
 to save 0.41 loses money through the round trip. It also expired at 02:43,
 before the cheap hours began. So now:
 
-- the model also says what it wants (`intents`: buy more or less, hold more or
-  less, sell more or less), and a knob turned the other way is dropped;
-- buying more is dropped when the context says buying to store does not pay,
-  and holding more when there are no dear hours to hold for. Buying more pays
+- the model also says what it wants (`intents`: buy more or less, sell more or
+  less), and a knob turned the other way is dropped. *Minimum charge* counts as
+  buying, like the day goal: it is a level the packs are bought up to before
+  the peak, whether or not it pays. Until 11 December it was explained to the
+  model as "holding", and it kept raising it while it meant to buy less;
+- buying more - a higher day goal or minimum charge, a lower purchase margin -
+  is dropped when the context says buying to store does not pay. Buying more pays
   only for hours where the packs would otherwise fall short *and* that cost
   more than the cheapest hour divided by the round trip, plus wear: a
   shortfall in normal hours, with the peak already covered, is no reason
@@ -1935,6 +1939,45 @@ of the last 28 days:
 The **AI house profile** sensor shows it all. The presence pattern goes along
 with Ollama by default, where it stays at home; to Claude, OpenAI or another
 cloud provider only when **Send the presence pattern along** is switched on.
+
+**Chat with it.** Battery Management adds a conversation agent to Assist,
+**Battery Management AI chat** (11 December). Pick it in Assist - in the app,
+by voice, or in the chat on the AI card - and ask it anything: *why do you
+charge tonight?*, *when do you discharge today?*, *what did you advise this
+afternoon, and why?* It answers from what the adviser reads, plus the plan in
+words, the advice standing and its own last steps. Ask it to change something
+- *zet minimaal laden tot morgen op 40%* - and it does: for at most 24 hours,
+within the bounds, applied at once (also while **AI advice applied** is off,
+because you asked), and the adviser leaves it alone until it ends. *Zet terug*
+takes it back. Your own settings are never touched. Every question and answer
+goes in the logbook.
+
+**When it charges and discharges.** The **Plan in words** sensor says what the
+packs do this hour, and its attributes the stretches of the next 24 hours:
+*laadt van het net*, *levert aan het huis*, *houdt vast voor de piek van 17:00
+(het net levert het huis)*, *verkoopt aan het net*, or *accu leeg: het net
+levert het huis*. The adviser and the chat read the same sentence.
+
+**The AI dashboard.** The **Battery Management AI** card
+(`custom:battery-management-ai-card`) puts it on one card: who answers and how
+it went, the advice beside your own values and what the checks left out, when
+the packs charge and discharge, what it learned about the house and the diary,
+a chat, and the **history** of what it did - every advice, every chat, every
+airco question - newest first. It finds its entities by itself. For a dashboard
+of its own: Settings → Dashboards → Add dashboard → *New dashboard from
+scratch*, open it, ⋮ → Edit → ⋮ → *Raw configuration editor*, and paste:
+
+```yaml
+views:
+  - title: AI-assistent
+    path: ai
+    type: panel
+    cards:
+      - type: custom:battery-management-ai-card
+```
+
+Or add it to an existing dashboard from the card picker ("Battery Management
+AI").
 
 Use either this or the blueprints below, not both: two advisers would
 overrule each other every hour.

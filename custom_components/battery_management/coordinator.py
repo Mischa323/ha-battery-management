@@ -956,9 +956,15 @@ class BatteryCoordinator:
             return None
         return self._advice
 
+    def _applies(self, advice: dict | None) -> bool:
+        """Whether an advice is acted on: when "AI-advies toepassen" is on - or
+        when the owner asked for it in the chat (11 December), which is the
+        owner's own word, not a suggestion to try out in shadow first."""
+        return bool(advice) and (self.ai_advice_live or advice.get("source") == "chat")
+
     def _advised(self, knob: str, own: float) -> float:
-        """The owner's value, or the advice lying over it while it is live."""
-        if not self.ai_advice_live or not self._advice:
+        """The owner's value, or the advice lying over it while it applies."""
+        if not self._applies(self._advice):
             return own
         advice = self._advice_current()
         value = (advice or {}).get("values", {}).get(knob)
@@ -1066,7 +1072,7 @@ class BatteryCoordinator:
         _LOGGER.info(
             "advice from %s (%s) until %s: %s - %s",
             self._advice["source"],
-            "live" if self.ai_advice_live else "shadow",
+            "live" if self._applies(self._advice) else "shadow",
             self._advice["until"],
             clean,
             self._advice["reason"],
@@ -1099,7 +1105,7 @@ class BatteryCoordinator:
         if advice is None:
             state = "none"
         else:
-            state = "live" if self.ai_advice_live else "shadow"
+            state = "live" if self._applies(advice) else "shadow"
         return {
             "state": state,
             "apply": self.ai_advice_live,
@@ -1119,7 +1125,10 @@ class BatteryCoordinator:
         if advice is None:
             return None
         knobs = " ".join(f"{k}={v:g}" for k, v in advice["values"].items())
-        return f"{'live' if self.ai_advice_live else 'shadow'} {knobs}"
+        how = "live" if self._applies(advice) else "shadow"
+        if advice.get("source") == "chat":
+            how += " chat"
+        return f"{how} {knobs}"
 
     def ai_context(self) -> dict:
         """What a language model needs to give advice, worked out already.
@@ -1201,6 +1210,8 @@ class BatteryCoordinator:
             ),
             "short_kwh": forecast.get("short_kwh"),
             "short_kwh_by_role": {role: round(kwh, 2) for role, kwh in by_role.items()},
+            # what the packs will do, hour by hour, in words
+            "plan_in_words": self.plan_words().get("text"),
             "windows": _price_windows(rows),
             "buying": self._buying_conclusion(rows),
             "house": self._house_summary(),
@@ -1211,6 +1222,88 @@ class BatteryCoordinator:
             "knobs": self.advice_report(),
         }
         return context
+
+    def plan_words(self) -> dict:
+        """What the packs will do, hour by hour, in words (11 December).
+
+        "kon hij nou ook zeggen wanneer hij wel en niet ontlaad". The plan
+        knows: an hour it buys in, it charges from the grid; an hour it sells
+        in, it sells; an hour held for the peak, it stands still and the grid
+        supplies the house; an hour the forecast runs the packs dry, the grid
+        does too; every other hour, the packs supply the house. Grouped into
+        stretches, for a sensor, the AI card and the assistant.
+        """
+        # the sensor asks twice per update (state, attributes): once is enough
+        stamp = int(dt_util.utcnow().timestamp() // 10)
+        memo = getattr(self, "_plan_words_memo", None)
+        if memo and memo[0] == stamp:
+            return memo[1]
+        result = self._plan_words()
+        self._plan_words_memo = (stamp, result)
+        return result
+
+    def _plan_words(self) -> dict:
+        now = dt_util.utcnow()
+        plan = self.plan()
+        per_slot = self._forecast_slots or {}
+        local_now = dt_util.as_local(now)
+        peak = ((plan.get("forecast") or {}).get("peak") or {}).get("start")
+        peak_at = dt_util.as_local(datetime.fromisoformat(peak)).strftime("%H:%M") if peak else None
+        hours: dict[datetime, dict] = {}
+        for row in plan.get("hours") or []:
+            if row.get("past"):
+                continue
+            start = dt_util.as_local(datetime.fromisoformat(row["start"]))
+            if start - local_now >= timedelta(hours=24):
+                continue
+            key = start.replace(minute=0, second=0, microsecond=0)
+            hour = hours.setdefault(key, {"buy": False, "sell": False, "hold": False,
+                                          "short": 0.0, "known": False, "prices": []})
+            for flag in ("buy", "sell", "hold"):
+                hour[flag] = hour[flag] or bool(row.get(flag))
+            hour["prices"].append(float(row["price"]))
+            draw, short = per_slot.get(_slot_key_of(row["start"]), (None, None))
+            if draw is not None:
+                hour["short"] += short
+                hour["known"] = True
+
+        def what(hour: dict) -> str:
+            if hour["buy"]:
+                return "laadt van het net"
+            if hour["sell"]:
+                return "verkoopt aan het net"
+            if hour["hold"]:
+                return (f"houdt vast voor de piek van {peak_at}" if peak_at
+                        else "houdt vast voor de piek") + " (het net levert het huis)"
+            if hour["known"] and hour["short"] > 0.05:
+                return "accu leeg: het net levert het huis"
+            return "levert aan het huis"
+
+        blocks: list[dict] = []
+        for key in sorted(hours):
+            hour = hours[key]
+            doing = what(hour)
+            end = key + timedelta(hours=1)
+            if blocks and blocks[-1]["what"] == doing and blocks[-1]["_end"] == key:
+                blocks[-1]["_end"] = end
+                blocks[-1]["_prices"].extend(hour["prices"])
+                continue
+            blocks.append({"what": doing, "_start": key, "_end": end, "_prices": list(hour["prices"])})
+        out = []
+        for block in blocks:
+            day = "today" if block["_start"].date() == local_now.date() else "tomorrow"
+            out.append({
+                "day": day,
+                "from": block["_start"].strftime("%H:%M"),
+                "to": block["_end"].strftime("%H:%M"),
+                "what": block["what"],
+                "price": round(sum(block["_prices"]) / len(block["_prices"]), 3),
+            })
+        text = "; ".join(
+            f"{'morgen ' if b['day'] == 'tomorrow' else ''}{b['from']}-{b['to']} {b['what']}"
+            for b in out
+        )
+        return {"now": out[0]["what"] if out else None, "blocks": out, "text": text}
 
     def _buying_conclusion(self, rows: list[dict]) -> dict:
         """Does buying more to store pay in the hours ahead? Worked out, in words.
