@@ -642,16 +642,16 @@ De knoppen. Vul alleen in wat je echt anders wilt dan knobs.own; de rest null.
 MINDER inkopen.
 - price_margin (0-0.10 EUR/kWh): hoeveel goedkoper een uur moet zijn voordat er \
 ingekocht wordt. HOGER = MINDER inkopen (strenger). LAGER = MEER inkopen.
-- minimum_charge (0-80 %): wat de accu vasthoudt voor de dure uren. HOGER = MEER \
-vasthouden. LAGER = MINDER vasthouden.
+- minimum_charge (0-80 %): tot hoe ver de accu voor de piek wordt bijgeladen in de \
+goedkoopste uren, ook als dat niet loont. HOGER = MEER inkopen. LAGER = MINDER inkopen.
 - sell_floor (20-100 %): tot hoe ver verkopen aan het net mag. HOGER = MINDER verkopen \
 (100 = niet verkopen). LAGER = MEER verkopen.
 - trade_margin (0-0.20 EUR/kWh): minimale winst per verkochte kWh. HOGER = MINDER \
 verkopen. LAGER = MEER verkopen.
 
 intents: wat je wilt bereiken, een of meer van meer_inkopen, minder_inkopen, \
-meer_vasthouden, minder_vasthouden, meer_verkopen, minder_verkopen. Elke knop die je \
-verandert moet de kant van een intent op gaan. Een knop die de andere kant op gaat, \
+meer_verkopen, minder_verkopen. Elke knop die je verandert moet de kant van een intent \
+op gaan. Een knop die de andere kant op gaat, \
 wordt weggelaten.
 
 Regels:
@@ -662,8 +662,8 @@ adviseer dan nooit meer_inkopen.
 goedkope uren is GEEN reden om meer in te kopen: het net levert die uren voor \
 ongeveer dezelfde prijs. Alleen een tekort in dure uren (dear) kan een reden zijn.
 4. windows geeft de goedkope en dure blokken. Een advies over inkopen moet gelden tot \
-na het goedkope blok waarin gekocht wordt, een advies over vasthouden of verkopen tot \
-na het dure blok. Kies hours zo.
+na het goedkope blok waarin gekocht wordt, een advies over verkopen tot na het dure \
+blok. Kies hours zo.
 5. Lees het geheugen: wat je eerder adviseerde en wat er daarna gebeurde. Herhaal geen \
 advies dat niet nodig bleek.
 6. reason: een korte Nederlandse zin die zegt waarom, met het getal uit de context \
@@ -673,17 +673,19 @@ waar je op leunt."""
 INTENTS = (
     "meer_inkopen",
     "minder_inkopen",
-    "meer_vasthouden",
-    "minder_vasthouden",
     "meer_verkopen",
     "minder_verkopen",
 )
 
-#: which way each knob pushes when it goes up: (what, +1 more / -1 less)
+#: which way each knob pushes when it goes up: (what, +1 more / -1 less).
+#: Minimum charge is a level the packs are bought up to in the cheapest hours
+#: before the peak, whether or not it pays - a purchase, like the day goal.
+#: It was "vasthouden" until 11 December, and the model, told it held energy
+#: for the peak, kept raising it while it meant to buy less.
 KNOB_EFFECT: dict[str, tuple[str, int]] = {
     "day_goal": ("inkopen", +1),
     "price_margin": ("inkopen", -1),
-    "minimum_charge": ("vasthouden", +1),
+    "minimum_charge": ("inkopen", +1),
     "sell_floor": ("verkopen", -1),
     "trade_margin": ("verkopen", -1),
 }
@@ -719,14 +721,13 @@ def vet_advice(
 
     - the owner's own value again is no advice at all;
     - a knob that pushes against every intent the model gave is dropped;
-    - buying more is dropped when the context says it does not pay;
-    - holding more is dropped when there are no dear hours to hold for.
+    - buying more - a higher day goal or minimum charge, a lower purchase
+      margin - is dropped when the context says it does not pay.
     """
     kept: dict[str, float] = {}
     notes: list[str] = []
     wanted = set(intents or ())
     buying = context.get("buying") or {}
-    dear_ahead = any(w.get("role") == "dear" for w in context.get("windows") or [])
     for knob, value in values.items():
         mine = own.get(knob)
         if mine is not None and abs(float(value) - float(mine)) < 1e-9:
@@ -743,9 +744,6 @@ def vet_advice(
         if effect == "meer_inkopen" and buying.get("pays") is False:
             notes.append(f"{knob} {value:g} weggelaten: meer inkopen loont niet")
             continue
-        if effect == "meer_vasthouden" and not dear_ahead:
-            notes.append(f"{knob} {value:g} weggelaten: geen dure uren om voor vast te houden")
-            continue
         kept[knob] = float(value)
     return kept, notes
 
@@ -755,7 +753,7 @@ def advice_until(
 ) -> tuple[datetime, str | None]:
     """How long an advice holds: what the model asked, but at least through
     the stretch it is about - the cheap hours for buying, the dear hours for
-    holding and selling - and never beyond a day.
+    selling - and never beyond a day.
 
     The first real advice to buy more expired at 02:43, before the cheap
     hours it was about had even begun.
@@ -765,7 +763,7 @@ def advice_until(
     roles = set()
     if "inkopen" in wanted:
         roles.add("cheap")
-    if wanted & {"vasthouden", "verkopen"}:
+    if "verkopen" in wanted:
         roles.add("dear")
     note = None
     cap = now + timedelta(hours=24)

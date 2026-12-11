@@ -1832,7 +1832,7 @@ decision every 15 seconds is still the algorithm's; only its inputs move.
 | `price_margin` | 0 – 0.10 EUR/kWh | what a purchase must clear |
 | `trade_margin` | 0 – 0.20 EUR/kWh | what a sale must earn |
 | `sell_floor` | 20 – 100 % | how far selling may empty the packs |
-| `minimum_charge` | 0 – 80 % | what is kept for the peak (*Minimum charge*) |
+| `minimum_charge` | 0 – 80 % | the level bought up to before the peak, whether or not it pays (*Minimum charge*) |
 | `day_goal` | 0 – 60 kWh | the day goal |
 
 - **Your own values stay.** The sliders keep showing what you set. An advice
@@ -1890,10 +1890,13 @@ margin - which buys *less* - and the day goal, on a night where buying at 0.39
 to save 0.41 loses money through the round trip. It also expired at 02:43,
 before the cheap hours began. So now:
 
-- the model also says what it wants (`intents`: buy more or less, hold more or
-  less, sell more or less), and a knob turned the other way is dropped;
-- buying more is dropped when the context says buying to store does not pay,
-  and holding more when there are no dear hours to hold for. Buying more pays
+- the model also says what it wants (`intents`: buy more or less, sell more or
+  less), and a knob turned the other way is dropped. *Minimum charge* counts as
+  buying, like the day goal: it is a level the packs are bought up to before
+  the peak, whether or not it pays. Until 11 December it was explained to the
+  model as "holding", and it kept raising it while it meant to buy less;
+- buying more - a higher day goal or minimum charge, a lower purchase margin -
+  is dropped when the context says buying to store does not pay. Buying more pays
   only for hours where the packs would otherwise fall short *and* that cost
   more than the cheapest hour divided by the round trip, plus wear: a
   shortfall in normal hours, with the peak already covered, is no reason
