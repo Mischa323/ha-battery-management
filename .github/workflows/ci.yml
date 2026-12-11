@@ -71,4 +71,13 @@ jobs:
           cache-dependency-path: requirements*.txt
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -r ${{ matrix.requirements }}
+      # The chat agent is a conversation entity. Its tests need what Home
+      # Assistant's own conversation integration requires, at the pins of the
+      # Home Assistant that was just installed - read from its manifest.
+      - if: matrix.requirements == 'requirements-dev.txt'
+        run: >-
+          python -c "import json, pathlib, homeassistant;
+          p = pathlib.Path(homeassistant.__file__).parent / 'components/conversation/manifest.json';
+          print(' '.join(json.loads(p.read_text())['requirements']))"
+          | xargs python -m pip install
       - run: python -m pytest

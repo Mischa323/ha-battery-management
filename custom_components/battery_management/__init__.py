@@ -29,6 +29,10 @@ PLATFORMS: list[Platform] = [
     Platform.SELECT,
 ]
 
+#: the chat agent's platform, set up on its own (see async_setup_entry)
+CHAT_PLATFORM = "conversation"
+_CHAT_KEY = f"{DOMAIN}_chat_entries"
+
 SERVICE_SET_SETPOINT = "set_setpoint"
 SERVICE_START_FAST_CHARGE = "start_fast_charge"
 SERVICE_STOP_FAST_CHARGE = "stop_fast_charge"
@@ -585,6 +589,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _LOGGER.exception("The AI assistant could not start; the packs are not affected")
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # The chat agent (11 December) is a conversation entity, which needs Home
+    # Assistant's conversation integration. Apart from the rest, so that if
+    # that cannot load the packs are coordinated all the same.
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, [CHAT_PLATFORM])
+        hass.data.setdefault(_CHAT_KEY, set()).add(entry.entry_id)
+    except Exception:  # noqa: BLE001
+        _LOGGER.warning("The AI chat agent could not be set up; Assist will not offer it")
     entry.async_on_unload(entry.add_update_listener(_async_reload))
     return True
 
@@ -599,6 +611,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await coordinator.async_stop(revert=True)
 
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if entry.entry_id in hass.data.get(_CHAT_KEY, set()):
+        unload_ok = await hass.config_entries.async_unload_platforms(
+            entry, [CHAT_PLATFORM]
+        ) and unload_ok
+        hass.data[_CHAT_KEY].discard(entry.entry_id)
     if unload_ok:
         hass.data[DOMAIN].pop(entry.entry_id, None)
     return unload_ok

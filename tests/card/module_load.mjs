@@ -64,6 +64,7 @@ const EXPECTED = [
   "battery-management-forecast-card",
   "battery-management-trade-card",
   "battery-management-savings-card",
+  "battery-management-ai-card",
 ];
 
 const advertised = (globalThis.customCards || []).map((c) => c.type);

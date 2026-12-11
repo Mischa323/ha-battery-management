@@ -4,7 +4,8 @@
   "after_dependencies": [
     "http",
     "frontend",
-    "recorder"
+    "recorder",
+    "conversation"
   ],
   "codeowners": [
     "@Mischa323"

@@ -34,6 +34,7 @@ authority.
 from __future__ import annotations
 
 import asyncio
+import collections
 import functools
 import json
 import logging
@@ -128,7 +129,7 @@ class Field:
     """One field of an answer. `choices` is a list picked from `options`."""
 
     name: str
-    kind: str          # boolean | string | number | integer | choices
+    kind: str          # boolean | string | number | integer | choice | choices
     description: str
     nullable: bool = False
     options: tuple[str, ...] = ()
@@ -148,6 +149,8 @@ def json_schema(fields: list[Field]) -> dict:
     for item in fields:
         if item.kind == "choices":
             prop: dict = {"type": "array", "items": {"type": "string", "enum": list(item.options)}}
+        elif item.kind == "choice":
+            prop = {"type": "string", "enum": list(item.options)}
         else:
             prop = {"type": item.kind}
         if item.nullable:
@@ -172,6 +175,8 @@ def task_structure(fields: list[Field]) -> dict:
             chosen = {"text": {}}
         elif item.kind in ("number", "integer"):
             chosen = {"number": {"mode": "box", "step": 1 if item.kind == "integer" else "any"}}
+        elif item.kind == "choice":
+            chosen = {"select": {"options": list(item.options)}}
         else:
             chosen = {"select": {"options": list(item.options), "multiple": True}}
         out[item.name] = {
@@ -810,6 +815,50 @@ def airco_fields(candidates: list[str]) -> list[Field]:
     ]
 
 
+CHAT_SYSTEM = """Je bent de assistent van Battery Management, de besturing van een \
+thuisbatterij met een dynamisch stroomcontract. Je praat met de eigenaar, in het \
+Nederlands, kort en concreet.
+
+Je weet alleen wat in de gegevens hieronder staat: het plan in woorden (wanneer de \
+accu laadt, aan het huis levert, vasthoudt voor de piek of leeg is), de context van de \
+accu, het advies dat nu geldt en waarom, wat de controles weglieten, de laatste \
+adviezen, en wat er over het huis geleerd is. Verzin niets. Weet je iets niet, zeg dat.
+
+Vraagt de eigenaar iets aan te passen, dan mag je de vijf knoppen tijdelijk \
+verzetten, hoogstens 24 uur en binnen knobs.bounds: action = "set", met de nieuwe \
+waarden en hours. Vraagt hij het terug te zetten of ongedaan te maken: action = \
+"clear". Pas NIETS aan als hij daar niet om vraagt: action = "none".
+
+De knoppen: day_goal (kWh die de accu vandaag laadt; hoger = meer inkopen), \
+price_margin (hoeveel goedkoper een uur moet zijn om in te kopen; hoger = minder \
+inkopen), minimum_charge (tot hoe ver de accu voor de piek wordt bijgeladen, ook als \
+het niet loont; hoger = meer inkopen), sell_floor (tot hoe ver verkopen mag; hoger = \
+minder verkopen), trade_margin (minimale winst per verkochte kWh; hoger = minder \
+verkopen).
+
+answer: je antwoord aan de eigenaar, hoogstens een paar zinnen."""
+
+CHAT_ACTIONS = ("none", "set", "clear")
+
+CHAT_FIELDS = [
+    Field("answer", "string", "Je antwoord aan de eigenaar, in het Nederlands."),
+    Field("action", "choice", "none, set (knoppen tijdelijk verzetten) of clear (terugzetten).",
+          options=CHAT_ACTIONS),
+    Field("hours", "integer", "Bij set: hoeveel uur het geldt, 1 tot 24.", nullable=True),
+    Field("minimum_charge", "number", "Bij set: minimaal laden in procent, of null.", nullable=True),
+    Field("sell_floor", "number", "Bij set: verkopen tot dit percentage, of null.", nullable=True),
+    Field("trade_margin", "number", "Bij set: minimale winst verkopen in EUR/kWh, of null.", nullable=True),
+    Field("price_margin", "number", "Bij set: prijsmarge inkopen in EUR/kWh, of null.", nullable=True),
+    Field("day_goal", "number", "Bij set: dagdoel in kWh, of null.", nullable=True),
+]
+
+#: how much of a conversation is remembered, and how many at once
+CHAT_TURNS = 6
+CHAT_CONVERSATIONS = 20
+#: how many of the assistant's last steps the history keeps
+HISTORY_SIZE = 50
+
+
 # -- the logbook --------------------------------------------------------------------
 
 #: where the logbook is written, beside the trace files
@@ -879,6 +928,44 @@ class AiLogbook:
         return out
 
 
+#: the knobs as the owner knows them, for what is said back
+KNOB_NAMES = {
+    "minimum_charge": "minimaal laden",
+    "sell_floor": "verkopen tot",
+    "trade_margin": "minimale winst verkopen",
+    "price_margin": "prijsmarge inkopen",
+    "day_goal": "dagdoel",
+}
+
+
+def compact(record: dict) -> dict:
+    """One logbook record as a line of history: when, what, and why."""
+    answer = record.get("answer") if isinstance(record.get("answer"), dict) else {}
+    at = record.get("at")
+    try:
+        when = dt_util.as_local(datetime.fromisoformat(at)).strftime("%d-%m %H:%M") if at else None
+    except ValueError:
+        when = None
+    out = {
+        "at": at,
+        "time": when,
+        "job": record.get("job"),
+        "action": record.get("action"),
+        "advice": record.get("advice"),
+        "until": record.get("until"),
+        "applied": record.get("applied"),
+        "reason": str(answer.get("reason") or "")[:200] or None,
+        "dropped": [str(d)[:160] for d in (record.get("dropped") or [])][:4],
+        "error": str(record.get("error"))[:160] if record.get("error") else None,
+    }
+    if record.get("job") == "chat":
+        out["question"] = str(record.get("question") or "")[:200]
+        out["reply"] = str(record.get("reply") or answer.get("answer") or "")[:300]
+    if record.get("job") == "airco":
+        out["chosen"] = record.get("chosen") or record.get("entities")
+    return {k: v for k, v in out.items() if v not in (None, [], "")}
+
+
 # -- what it does with the answers -------------------------------------------------
 
 
@@ -937,6 +1024,10 @@ class Assistant:
         self.snapshot: list[dict] = []
         self.profile: dict = {}
         self.diary: dict = {}
+        #: the last steps, newest last, for the history on the card
+        self.history: collections.deque = collections.deque(maxlen=HISTORY_SIZE)
+        #: per conversation, the last turns: (who, text)
+        self._chats: collections.OrderedDict = collections.OrderedDict()
         self._diary_at: datetime | None = None
         self.declined = False
         self.pending: dict | None = None
@@ -997,6 +1088,9 @@ class Assistant:
         self.declined = bool(stored.get("declined"))
         self.profile = dict(stored.get("profile") or {})
         self.diary = dict(stored.get("diary") or {})
+        if self.logbook is not None:
+            for record in await self.logbook.async_read(2):
+                self.history.append(compact(record))
         from homeassistant.helpers.event import (
             async_track_state_change_event,
             async_track_time_change,
@@ -1124,6 +1218,7 @@ class Assistant:
             "airco_question": self.pending.get("chosen") if self.pending else None,
             "airco_off": [item["entity_id"] for item in self.snapshot],
             "airco_declined": self.declined,
+            "history": list(self.history)[-20:],
         }
 
     def diagnostics(self) -> dict:
@@ -1426,6 +1521,14 @@ class Assistant:
                 self._record("advice", error=error, duration=duration)
                 return {"action": "refused", "error": str(error)}
         notes: list[str] = []
+        standing = self.coordinator._advice_current() or {}
+        if standing.get("source") == "chat":
+            # the owner asked for something in the chat: that holds until it
+            # ends, whatever the adviser thinks in the meantime
+            note = f"je eigen aanpassing uit de chat geldt nog tot {standing.get('until', '')[11:16]}"
+            self._record("advice", reason=reason or "geen advies", answer={},
+                         dropped=[note], duration=duration)
+            return {"action": "owner_holds", "dropped": [note]}
         if advise and values:
             own = {knob: self.coordinator.own_value(knob) for knob in ADVICE_KNOBS}
             kept, notes = vet_advice(values, intents, own, context)
@@ -1468,14 +1571,127 @@ class Assistant:
         return {"action": "no_advice", "cleared": cleared, "dropped": notes}
 
     async def _log(self, record: dict) -> None:
-        if self.logbook is None:
-            return
-        await self.logbook.async_write({
+        full = {
             "at": dt_util.utcnow().isoformat(),
             "provider": self.provider.kind if self.provider else None,
             "model": self.provider.model if self.provider else None,
             **record,
-        })
+        }
+        self.history.append(compact(full))
+        if self.logbook is not None:
+            await self.logbook.async_write(full)
+
+    # -- the chat --------------------------------------------------------------------
+
+    async def async_chat(self, text: str, conversation_id: str) -> str:
+        """Answer the owner, and change what the owner asks for - for a while.
+
+        11 December: "kan je ook maken dat we kunnen chatten met de ai zodat we
+        kunnen navragen wat de reden is enzo en misschien aanpassingen als we
+        dat willen". The model gets everything the adviser gets, the plan in
+        words, the advice standing and its history; what it changes goes
+        through `async_set_advice` - within the bounds, at most a day - and
+        applies at once, since the owner asked for it.
+        """
+        if self.provider is None:
+            return "Er is nog geen AI ingesteld: Configureren, AI-assistent, Verbinding."
+        turns = self._chats.pop(conversation_id, [])
+        self._chats[conversation_id] = turns
+        while len(self._chats) > CHAT_CONVERSATIONS:
+            self._chats.popitem(last=False)
+        context = self.coordinator.ai_context()
+        prompt = self.chat_prompt(text, context, turns, await self.async_learned_text())
+        started = time.monotonic()
+        record: dict[str, Any] = {"job": "chat", "question": text}
+        try:
+            answer = await self.provider.async_generate("battery management chat", CHAT_SYSTEM,
+                                                        prompt, CHAT_FIELDS)
+        except AssistantError as err:
+            record.update({"action": "error", "error": str(err)})
+            await self._log({**record, "duration_s": round(time.monotonic() - started, 1)})
+            return f"Dat lukte niet: de AI gaf geen antwoord ({err.kind})."
+        reply = str(answer.get("answer") or "").strip() or "Ik weet het niet."
+        action = str(answer.get("action") or "none").strip().lower()
+        record["answer"] = answer
+        note = None
+        if action == "set":
+            note, done = await self._chat_set(answer, text)
+            record.update(done)
+        elif action == "clear":
+            standing = self.coordinator._advice_current() or {}
+            if standing:
+                await self.coordinator.async_clear_advice()
+                note = "Teruggezet: je eigen instellingen gelden weer."
+                record.update({"action": "cleared", "was": standing.get("values")})
+            else:
+                record["action"] = "nothing_to_clear"
+        else:
+            record["action"] = "answered"
+        if note:
+            reply = f"{reply} ({note})"
+        turns.extend([("eigenaar", text[:500]), ("assistent", reply[:500])])
+        del turns[:-2 * CHAT_TURNS]
+        record["reply"] = reply
+        record["duration_s"] = round(time.monotonic() - started, 1)
+        await self._log(record)
+        await self._save()
+        self._changed()
+        return reply
+
+    async def _chat_set(self, answer: dict, text: str) -> tuple[str, dict]:
+        values: dict[str, float] = {}
+        for knob in ADVICE_KNOBS:
+            value = answer.get(knob)
+            if value is None or value == "":
+                continue
+            try:
+                values[knob] = float(value)
+            except (TypeError, ValueError):
+                return f"niet aangepast: {knob} {value!r} is geen getal", {"action": "refused"}
+        own = {knob: self.coordinator.own_value(knob) for knob in ADVICE_KNOBS}
+        values = {k: v for k, v in values.items() if abs(v - own[k]) > 1e-9}
+        if not values:
+            return "niets aangepast: dat zijn al je eigen waarden", {"action": "unchanged"}
+        try:
+            hours = max(1, min(24, int(float(answer.get("hours") or 12))))
+        except (TypeError, ValueError):
+            hours = 12
+        until = dt_util.utcnow() + timedelta(hours=hours)
+        try:
+            await self.coordinator.async_set_advice(
+                values, reason=f"Via de chat: {text[:150]}", until=until, source="chat"
+            )
+        except ValueError as err:
+            return f"niet aangepast: {err}", {"action": "refused", "error": str(err)}
+        knobs = ", ".join(f"{KNOB_NAMES.get(k, k)} {v:g}" for k, v in values.items())
+        when = dt_util.as_local(until).strftime("%H:%M")
+        return (f"Aangepast tot {when}: {knobs}. Zeg 'zet terug' om het ongedaan te maken.",
+                {"action": "set", "advice": values, "until": until.isoformat()})
+
+    def chat_prompt(self, text: str, context: dict, turns: list, learned: str) -> str:
+        standing = self.coordinator._advice_current()
+        if standing:
+            advice = (f"{standing.get('values')} (van {standing.get('source')}, tot "
+                      f"{standing.get('until')}): {standing.get('reason')}")
+        else:
+            advice = "geen"
+        steps = "\n".join(
+            f"- {h.get('time')} {h.get('job')}: {h.get('action')}"
+            + (f" {h.get('advice')}" if h.get("advice") else "")
+            + (f" - {h.get('reason')}" if h.get("reason") else "")
+            + (f" (weggelaten: {'; '.join(h.get('dropped'))})" if h.get("dropped") else "")
+            for h in list(self.history)[-8:]
+        ) or "- nog niets"
+        conversation = "\n".join(f"{who}: {said}" for who, said in turns) or "(begin van het gesprek)"
+        return (
+            f"Plan in woorden: {context.get('plan_in_words') or 'onbekend'}\n\n"
+            f"Advies dat nu geldt: {advice}\n\n"
+            f"Laatste stappen van de assistent:\n{steps}\n\n"
+            + (f"{learned}\n\n" if learned else "")
+            + f"Context van de accu:\n{json.dumps(context, ensure_ascii=False, default=str)}\n\n"
+            f"Het gesprek tot nu:\n{conversation}\n\n"
+            f"Vraag van de eigenaar: {text}"
+        )
 
     # -- the airco steward ---------------------------------------------------------
 

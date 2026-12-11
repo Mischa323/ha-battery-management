@@ -562,6 +562,9 @@
       },
       "ai_profile": {
         "name": "AI-huisprofiel"
+      },
+      "plan_words": {
+        "name": "Plan in woorden"
       }
     },
     "select": {
@@ -628,6 +631,11 @@
       },
       "ai_ask": {
         "name": "AI-advies nu vragen"
+      }
+    },
+    "conversation": {
+      "chat": {
+        "name": "AI-chat"
       }
     }
   },

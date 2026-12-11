@@ -243,7 +243,7 @@ async def test_the_frontend_is_not_a_hard_dependency():
     )
 
     assert "dependencies" not in manifest
-    assert manifest.get("after_dependencies") == ["http", "frontend", "recorder"]
+    assert manifest.get("after_dependencies") == ["http", "frontend", "recorder", "conversation"]
 
 
 def test_every_component_it_uses_is_waited_for_not_required():
