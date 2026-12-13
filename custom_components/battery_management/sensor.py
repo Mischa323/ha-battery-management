@@ -74,6 +74,7 @@ async def async_setup_entry(
             AiAssistantSensor(coordinator, entry),
             AiProfileSensor(coordinator, entry),
             PlanWordsSensor(coordinator, entry),
+            ChangesSensor(coordinator, entry),
         ]
         + [
             entity
@@ -1016,6 +1017,34 @@ class PlanWordsSensor(_BaseSensor):
     def extra_state_attributes(self) -> dict:
         words = self.coordinator.plan_words()
         return {"blocks": words.get("blocks"), "text": words.get("text")}
+
+
+class ChangesSensor(_BaseSensor):
+    """Who changed which setting, and when (13 December).
+
+    The state is the last change in one line - "13-12 18:02 Mischa:
+    SoC-reserve 60 → 0 %" - and the attributes the last fifty, for the AI
+    card. The full record is in `config/battery_management_changes/`.
+    """
+
+    _attr_translation_key = "changes"
+    _attr_icon = "mdi:account-clock-outline"
+    # the list is for the card; the state already goes into the database
+    _unrecorded_attributes = frozenset({"changes"})
+
+    def __init__(self, coordinator, entry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_changes"
+
+    @property
+    def native_value(self) -> str | None:
+        log = self.coordinator.change_log
+        return log.last() if log is not None else None
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        log = self.coordinator.change_log
+        return log.report() if log is not None else {"changes": []}
 
 
 class UnitTargetSensor(_BaseSensor):

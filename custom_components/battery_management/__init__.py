@@ -15,6 +15,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
 from .assistant import Assistant
+from .changes import ChangeLog
 from .const import ADVICE_KNOBS, DOMAIN
 from .coordinator import BatteryCoordinator
 
@@ -531,6 +532,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
                     reason=call.data["reason"],
                     until=until,
                     source=call.data.get("source", "ai"),
+                    context=call.context,
                 )
             except ValueError as err:
                 raise ServiceValidationError(str(err)) from err
@@ -538,7 +540,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
 
     async def _clear_advice(call: ServiceCall) -> None:
         for coordinator in _targets(hass, call):
-            await coordinator.async_clear_advice()
+            await coordinator.async_clear_advice(context=call.context)
 
     hass.services.async_register(
         DOMAIN, SERVICE_SET_SETPOINT, _set_setpoint, schema=_SET_SETPOINT_SCHEMA
@@ -597,6 +599,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.data.setdefault(_CHAT_KEY, set()).add(entry.entry_id)
     except Exception:  # noqa: BLE001
         _LOGGER.warning("The AI chat agent could not be set up; Assist will not offer it")
+    # Who changed which setting (13 December). After the platforms, so their
+    # entities are in the registry to be watched; and, like the assistant,
+    # never in the way of the packs.
+    try:
+        change_log = ChangeLog(hass, entry, on_change=coordinator._notify)
+        await change_log.async_start()
+        coordinator.change_log = change_log
+    except Exception:  # noqa: BLE001
+        _LOGGER.exception("The change log could not start; the packs are not affected")
     entry.async_on_unload(entry.add_update_listener(_async_reload))
     return True
 
@@ -605,6 +616,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry and revert the batteries to a safe mode."""
     coordinator: BatteryCoordinator = hass.data[DOMAIN].get(entry.entry_id)
     if coordinator:
+        change_log = getattr(coordinator, "change_log", None)
+        if change_log is not None:
+            change_log.async_stop()
         assistant = getattr(coordinator, "assistant", None)
         if assistant is not None:
             await assistant.async_stop()
@@ -622,5 +636,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload when options change."""
+    """Reload when options change - after writing down what changed."""
+    coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    change_log = getattr(coordinator, "change_log", None)
+    if change_log is not None:
+        try:
+            await change_log.async_options(entry.options)
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug("could not log the options change", exc_info=True)
     await hass.config_entries.async_reload(entry.entry_id)

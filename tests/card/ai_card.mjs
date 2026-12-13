@@ -100,6 +100,15 @@ function hassWith(overrides = {}) {
     "switch.meterkast_battery_management_ai_advies_toepassen": { state: "off", attributes: {} },
     "button.meterkast_battery_management_ai_advies_nu_vragen": { state: "unknown", attributes: {} },
     "conversation.meterkast_battery_management_ai_chat": { state: "unknown", attributes: {} },
+    "sensor.meterkast_battery_management_wijzigingen": { state: "13-12 18:02 Mischa: SoC-reserve 60 → 0 %",
+      attributes: { changes: [
+        { at: "2026-12-13T09:30:00+00:00", who: "automatisering 'Reserve voor de avond'", what: "SoC-reserve",
+          from: 15, to: 60, unit: "%", by: "automation",
+          said: "13-12 10:30 automatisering 'Reserve voor de avond': SoC-reserve 15 → 60 %" },
+        { at: "2026-12-13T17:02:00+00:00", who: "Mischa", what: "SoC-reserve", from: 60, to: 0, unit: "%",
+          by: "user", said: "13-12 18:02 Mischa: SoC-reserve 60 → 0 %" },
+      ] } },
+    "number.meterkast_battery_management_soc_reserve": { state: "60", attributes: {} },
     ...overrides,
   };
   return {
@@ -109,6 +118,7 @@ function hassWith(overrides = {}) {
       "switch.meterkast_battery_management_ai_advies_toepassen": { platform: "battery_management", translation_key: "ai_advice" },
       "button.meterkast_battery_management_ai_advies_nu_vragen": { platform: "battery_management", translation_key: "ai_ask" },
       "conversation.meterkast_battery_management_ai_chat": { platform: "battery_management", translation_key: "chat" },
+      "number.meterkast_battery_management_soc_reserve": { platform: "battery_management", translation_key: "soc_reserve" },
     },
   };
 }
@@ -141,6 +151,9 @@ function render(overrides) {
     "sensor.meterkast_battery_management_plan_in_words", found);
   check("the switch, the button and the chat agent through the registry",
     found.apply && found.ask && found.chat === "conversation.meterkast_battery_management_ai_chat", found);
+  check("the change log by its list, the reserve through the registry",
+    found.changes === "sensor.meterkast_battery_management_wijzigingen" &&
+    found.reserve === "number.meterkast_battery_management_soc_reserve", found);
 }
 
 // --- what it shows ----------------------------------------------------------
@@ -165,6 +178,14 @@ function render(overrides) {
     html("aihistory").indexOf("Chat: aangepast") < html("aihistory").indexOf("Adviseur: advies") &&
     html("aihistory").includes("Jij: Zet minimaal laden op 40%") &&
     html("aihistory").includes("AI: Aangepast tot 19:30"), html("aihistory"));
+
+  check("a reserve is named, and that it holds in the peak too",
+    text("aireserve") === "SoC-reserve 60%: daaronder ontlaadt de accu nooit, ook niet in de piek.",
+    text("aireserve"));
+  check("who changed what, newest first",
+    html("aichanges").indexOf("Mischa: SoC-reserve 60 → 0 %") <
+    html("aichanges").indexOf("automatisering &#39;Reserve voor de avond&#39;") &&
+    html("aichanges").includes("15 → 60 %"), html("aichanges"));
 
   card._onClick({ target: { dataset: { act: "ask" } } });
   card._onClick({ target: { dataset: { act: "apply" } } });
@@ -202,6 +223,46 @@ function render(overrides) {
   await card.ask("Hallo");
   check("without a chat agent it says so rather than hanging",
     html("aichat").includes("niet beschikbaar"), html("aichat"));
+}
+
+// --- five to a page (13 December: "op 5 items zetten en meerdere pagina's") ---
+{
+  const many = Array.from({ length: 12 }, (_, i) => ({
+    time: `13-12 ${String(i + 6).padStart(2, "0")}:05`, job: "advice", action: "no_advice",
+    reason: `antwoord ${i + 1}`,
+  }));
+  const { card } = render({ "sensor.meterkast_battery_management_ai_assistant":
+    { state: "ready", attributes: { ...ASSISTANT, history: many } } });
+  const shown = () => (html("aihistory").match(/class="hist"/g) || []).length;
+  check("five on the first page, the newest first",
+    shown() === 5 && html("aihistory").includes("antwoord 12") && !html("aihistory").includes("antwoord 7<"),
+    html("aihistory"));
+  check("with where it is, and no way back from the first",
+    html("aihistory").includes("1 / 3") && html("aihistory").includes('data-act="history-prev" disabled'),
+    html("aihistory"));
+  card._act("history-next");
+  check("the next page has the next five",
+    shown() === 5 && html("aihistory").includes("antwoord 7") && html("aihistory").includes("2 / 3") &&
+    !html("aihistory").includes("antwoord 12"), html("aihistory"));
+  card._act("history-next");
+  card._act("history-next");
+  check("the last page has what is left, and stops there",
+    shown() === 2 && html("aihistory").includes("3 / 3") &&
+    html("aihistory").includes('data-act="history-next" disabled'), html("aihistory"));
+  card._act("history-prev");
+  check("and back again", html("aihistory").includes("2 / 3"), html("aihistory"));
+  check("the changes page on their own", !html("aichanges").includes("pager"), html("aichanges"));
+}
+{
+  const { card } = render();
+  check("five or fewer: no pager at all", !html("aihistory").includes("pager"), html("aihistory"));
+}
+
+{
+  render({ "number.meterkast_battery_management_soc_reserve": { state: "0", attributes: {} },
+           "sensor.meterkast_battery_management_wijzigingen": undefined });
+  check("no reserve, no warning", text("aireserve") === "", text("aireserve"));
+  check("no change log yet says so", html("aichanges").includes("Nog geen wijzigingen"), html("aichanges"));
 }
 
 // --- the lines themselves ---------------------------------------------------

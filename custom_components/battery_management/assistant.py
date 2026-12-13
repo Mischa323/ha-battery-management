@@ -824,6 +824,12 @@ accu laadt, aan het huis levert, vasthoudt voor de piek of leeg is), de context 
 accu, het advies dat nu geldt en waarom, wat de controles weglieten, de laatste \
 adviezen, en wat er over het huis geleerd is. Verzin niets. Weet je iets niet, zeg dat.
 
+soc_reserve_pct is de SoC-reserve van de eigenaar: daaronder ontlaadt de accu nooit, \
+ook niet in de piek. recent_changes zegt wie de laatste tijd welke instelling heeft \
+aangepast (een persoon, een automatisering, de AI of de opties) - gebruik dat als hij \
+vraagt wie iets heeft veranderd. De SoC-reserve kun jij niet aanpassen; zeg dan waar \
+hij hem zelf vindt (de instelling SoC-reserve van Battery Management).
+
 Vraagt de eigenaar iets aan te passen, dan mag je de vijf knoppen tijdelijk \
 verzetten, hoogstens 24 uur en binnen knobs.bounds: action = "set", met de nieuwe \
 waarden en hours. Vraagt hij het terug te zetten of ongedaan te maken: action = \
@@ -1218,7 +1224,7 @@ class Assistant:
             "airco_question": self.pending.get("chosen") if self.pending else None,
             "airco_off": [item["entity_id"] for item in self.snapshot],
             "airco_declined": self.declined,
-            "history": list(self.history)[-20:],
+            "history": list(self.history),
         }
 
     def diagnostics(self) -> dict:

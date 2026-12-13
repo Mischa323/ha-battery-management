@@ -565,6 +565,9 @@
       },
       "plan_words": {
         "name": "Plan in words"
+      },
+      "changes": {
+        "name": "Changes"
       }
     },
     "select": {
