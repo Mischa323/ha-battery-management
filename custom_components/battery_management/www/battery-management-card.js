@@ -3561,6 +3561,7 @@ function findAiEntities(hass) {
     else if ("provider" in a && "airco_off" in a) found.assistant = id;
     else if ("presence_shared" in a) found.profile = id;
     else if ("blocks" in a && "text" in a) found.words = id;
+    else if (Array.isArray(a.changes)) found.changes = id;
   }
   const reg = (hass && hass.entities) || {};
   for (const [id, entry] of Object.entries(reg)) {
@@ -3568,12 +3569,14 @@ function findAiEntities(hass) {
     if (id.startsWith("conversation.")) found.chat = id;
     else if (id.startsWith("switch.") && entry.translation_key === "ai_advice") found.apply = id;
     else if (id.startsWith("button.") && entry.translation_key === "ai_ask") found.ask = id;
+    else if (id.startsWith("number.") && entry.translation_key === "soc_reserve") found.reserve = id;
   }
   // older frontends expose no registry: fall back on the ids
   for (const id of Object.keys(states)) {
     if (!found.chat && id.startsWith("conversation.") && id.includes("battery_management")) found.chat = id;
     if (!found.apply && id.startsWith("switch.") && /ai_advi(ce|es)_(applied|toepassen)/.test(id)) found.apply = id;
     if (!found.ask && id.startsWith("button.") && /(ask_ai_advice|ai_advies_nu)/.test(id)) found.ask = id;
+    if (!found.reserve && id.startsWith("number.") && /soc_reserve$/.test(id)) found.reserve = id;
   }
   return found;
 }
@@ -3594,6 +3597,24 @@ function aiTime(iso) {
   const d = new Date(iso);
   if (isNaN(d)) return "";
   return d.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
+}
+
+/** How many history items and changes a page of the AI card shows. */
+const AI_PAGE = 5;
+
+/** One page of a list, newest first, with buttons to the next and previous. */
+function aiPage(items, page, list) {
+  const pages = Math.max(1, Math.ceil(items.length / AI_PAGE));
+  const at = Math.min(Math.max(0, page || 0), pages - 1);
+  const shown = items.slice(at * AI_PAGE, at * AI_PAGE + AI_PAGE);
+  const pager = pages > 1
+    ? `<div class="pager">` +
+      `<button data-act="${list}-prev"${at === 0 ? " disabled" : ""}>‹ Nieuwer</button>` +
+      `<span class="muted">${at + 1} / ${pages}</span>` +
+      `<button data-act="${list}-next"${at === pages - 1 ? " disabled" : ""}>Ouder ›</button>` +
+      `</div>`
+    : "";
+  return { shown, pager, at, pages };
 }
 
 /** A line of history: when, who, what, and why. */
@@ -3619,6 +3640,7 @@ class BatteryManagementAiCard extends HTMLElement {
     this._built = false;
     this._messages = [];
     this._conversation = null;
+    this._pages = { history: 0, changes: 0 };
   }
 
   set hass(hass) {
@@ -3672,6 +3694,11 @@ class BatteryManagementAiCard extends HTMLElement {
                     color: var(--secondary-text-color); }
           .aic .hist { font-size:.88em; padding:5px 0; border-bottom:1px solid var(--divider-color); }
           .aic .hist .why { color: var(--secondary-text-color); margin-top:2px; }
+          .aic .pager { display:flex; justify-content:space-between; align-items:center;
+                    gap:8px; margin-top:8px; font-size:.9em; }
+          .aic .pager button[disabled] { opacity:.4; cursor:default; }
+          .aic .warn { color: var(--warning-color, #b26a00); }
+          .aic .warn:empty { display:none; }
           .aic .chat { border:1px solid var(--divider-color); border-radius:10px; padding:8px;
                     max-height: 320px; overflow-y:auto; }
           .aic .msg { margin:4px 0; padding:6px 10px; border-radius:10px; max-width:85%;
@@ -3686,6 +3713,7 @@ class BatteryManagementAiCard extends HTMLElement {
         <div class="aic">
           <div class="head" id="aihead">—</div>
           <div class="muted note" id="aistatus"></div>
+          <div class="note warn" id="aireserve"></div>
           <div class="buttons" id="aibuttons"></div>
           <h4>Advies</h4>
           <div id="aiadvice"></div>
@@ -3701,6 +3729,8 @@ class BatteryManagementAiCard extends HTMLElement {
           </div>
           <h4>Geschiedenis</h4>
           <div id="aihistory"></div>
+          <h4>Wijzigingen: wie paste wat aan</h4>
+          <div id="aichanges"></div>
         </div>
       </ha-card>`;
     this._onClick = (ev) => {
@@ -3727,6 +3757,12 @@ class BatteryManagementAiCard extends HTMLElement {
     if (act === "apply" && ids.apply) {
       const on = (hass.states[ids.apply] || {}).state === "on";
       hass.callService("switch", on ? "turn_off" : "turn_on", { entity_id: ids.apply });
+    }
+    const paged = /^(history|changes)-(prev|next)$/.exec(act);
+    if (paged) {
+      this._pages[paged[1]] = (this._pages[paged[1]] || 0) + (paged[2] === "next" ? 1 : -1);
+      this._update();
+      return;
     }
     if (act === "send") {
       const input = this.querySelector("#aichatin");
@@ -3799,6 +3835,13 @@ class BatteryManagementAiCard extends HTMLElement {
     if (a.download_progress !== null && a.download_progress !== undefined) status.push(`model downloaden ${a.download_progress}%`);
     el("aistatus").textContent = status.join(" · ");
 
+    // the SoC reserve holds back in every hour, the peak too (12 December)
+    const reserve = ids.reserve && this._hass.states[ids.reserve];
+    const held = reserve ? Number(reserve.state) : 0;
+    el("aireserve").textContent = held > 0
+      ? `SoC-reserve ${held.toLocaleString("nl-NL")}%: daaronder ontlaadt de accu nooit, ook niet in de piek.`
+      : "";
+
     const apply = ids.apply && this._hass.states[ids.apply];
     el("aibuttons").innerHTML =
       (ids.ask ? '<button data-act="ask">Vraag nu advies</button>' : "") +
@@ -3857,18 +3900,30 @@ class BatteryManagementAiCard extends HTMLElement {
     }
     el("aiprofile").innerHTML = learned || '<div class="muted note">Nog niets geleerd: dat begint de eerste nacht.</div>';
 
-    // what it did
-    const history = (a.history || []).slice().reverse();
-    el("aihistory").innerHTML = history.length
-      ? history.map((h) =>
+    // what it did, five to a page
+    const history = aiPage((a.history || []).slice().reverse(), this._pages.history, "history");
+    this._pages.history = history.at;
+    el("aihistory").innerHTML = history.shown.length
+      ? history.shown.map((h) =>
           `<div class="hist"><div>${esc(aiHistoryLine(h))}</div>` +
           (h.question ? `<div class="why">Jij: ${esc(h.question)}</div>` : "") +
           (h.reply ? `<div class="why">AI: ${esc(h.reply)}</div>` : "") +
           (h.reason && !h.reply ? `<div class="why">${esc(h.reason)}</div>` : "") +
           (h.dropped || []).map((d) => `<div class="why">✕ ${esc(d)}</div>`).join("") +
           (h.error ? `<div class="why">fout: ${esc(h.error)}</div>` : "") +
-          "</div>").join("")
+          "</div>").join("") + history.pager
       : '<div class="muted note">Nog niets gedaan.</div>';
+
+    // who changed which setting
+    const changes = this._state("changes");
+    const list = aiPage(
+      ((changes && changes.attributes && changes.attributes.changes) || []).slice().reverse(),
+      this._pages.changes, "changes");
+    this._pages.changes = list.at;
+    el("aichanges").innerHTML = list.shown.length
+      ? list.shown.map((c) => `<div class="hist"><div>${esc(c.said || "")}</div></div>`).join("") +
+        list.pager
+      : '<div class="muted note">Nog geen wijzigingen vastgelegd.</div>';
 
     if (!this._chatShown) {
       this._renderChat();

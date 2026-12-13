@@ -911,6 +911,8 @@ class BatteryCoordinator:
         self._listeners: list = []
         #: the AI assistant (6 December), set by the integration once it runs
         self.assistant = None
+        #: who changed which setting (13 December) - see `changes.py`
+        self.change_log = None
         #: slot key -> (house kWh, short kWh) from the last plan, for its context
         self._forecast_slots: dict = {}
         # survives restarts and option changes (both of which reload the entry)
@@ -1033,6 +1035,7 @@ class BatteryCoordinator:
         reason: str,
         until: datetime | None = None,
         source: str = "ai",
+        context=None,
     ) -> dict:
         """Lay an advice over the owner's settings, within bounds, until it expires.
 
@@ -1078,18 +1081,33 @@ class BatteryCoordinator:
             self._advice["reason"],
         )
         await self._store.async_save(self._state_to_save())
+        await self._log_advice(self._advice, context)
         self._notify()
         if self.enabled:
             await self._async_tick(dt_util.utcnow())
         return self.advice_report()
 
-    async def async_clear_advice(self) -> None:
+    async def async_clear_advice(self, context=None) -> None:
         """Drop the advice; the owner's own settings hold again."""
+        had = self._advice_current() is not None
         self._advice = None
         await self._store.async_save(self._state_to_save())
+        if had:
+            await self._log_advice(None, context)
         self._notify()
         if self.enabled:
             await self._async_tick(dt_util.utcnow())
+
+    async def _log_advice(self, advice: dict | None, context) -> None:
+        """Into the change log - which must never stand in the advice's way."""
+        if self.change_log is None:
+            return
+        try:
+            await self.change_log.async_advice(
+                advice, live=bool(advice) and self._applies(advice), context=context
+            )
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug("could not log the advice change", exc_info=True)
 
     async def async_set_ai_advice_live(self, on: bool) -> None:
         """Apply advice, or only show it (shadow)."""
@@ -1199,6 +1217,8 @@ class BatteryCoordinator:
             "price_now": current.get("price"),
             "price_role_now": current.get("role"),
             "soc_pct": self.actual_soc(),
+            # the owner's SoC reserve: never discharged below, in the peak too
+            "soc_reserve_pct": self.soc_reserve,
             "capacity_kwh": self.usable_capacity_kwh(),
             "mode": self.mode,
             "trade_mode": self.trade_mode,
@@ -1220,6 +1240,8 @@ class BatteryCoordinator:
                 {k: v for k, v in hour.items() if k != "start"} for hour in rows
             ],
             "knobs": self.advice_report(),
+            # who changed which setting lately - the owner, an automation, the AI
+            "recent_changes": self.change_log.in_words() if self.change_log else [],
         }
         return context
 
@@ -1267,6 +1289,15 @@ class BatteryCoordinator:
                 hour["short"] += short
                 hour["known"] = True
 
+        # 12 December: with the SoC reserve at about 60 % the packs stood
+        # still through the evening peak at 24 %, and the plan said "accu
+        # leeg" - true for the plan, but it hid the setting that did it
+        reserve = self._binding_reserve()
+        empty = (
+            f"accu op de SoC-reserve van {reserve:.0f} %: het net levert het huis"
+            if reserve is not None else "accu leeg: het net levert het huis"
+        )
+
         def what(hour: dict) -> str:
             if hour["buy"]:
                 return "laadt van het net"
@@ -1276,7 +1307,7 @@ class BatteryCoordinator:
                 return (f"houdt vast voor de piek van {peak_at}" if peak_at
                         else "houdt vast voor de piek") + " (het net levert het huis)"
             if hour["known"] and hour["short"] > 0.05:
-                return "accu leeg: het net levert het huis"
+                return empty
             return "levert aan het huis"
 
         blocks: list[dict] = []
@@ -1365,10 +1396,27 @@ class BatteryCoordinator:
         elif short:
             pays = False
             top = max(h["price"] for h in short)
-            tail = (
-                f"De accu schiet alleen tekort in uren die minder kosten (hoogstens EUR "
-                f"{top:.2f}); de dure uren haalt hij al. Extra inkopen loont dus NIET."
-            )
+            # 12 December: "de dure uren haalt hij al" was said with 8.3 kWh
+            # short in the dear evening hours - it meant hours dear enough to
+            # pay, and the model read it as "no shortfall in the peak", eight
+            # hours running. Name a shortfall in the peak for what it is, and
+            # say why buying for it still does not pay.
+            dear = [h for h in short if h.get("role") == "dear"]
+            if dear:
+                kwh = sum(h["short_kwh"] for h in dear)
+                tail = (
+                    f"De accu schiet wel {kwh:.1f} kWh tekort in de dure uren (vanaf "
+                    f"{_day_nl(dear[0]['day'])} {dear[0]['hour']}), maar geen enkel uur "
+                    f"waarin hij tekortschiet kost meer dan EUR {top:.2f}: het net levert "
+                    f"die uren goedkoper dan stroom die je nu inkoopt en opslaat. Extra "
+                    f"inkopen loont dus NIET."
+                )
+            else:
+                tail = (
+                    f"De accu schiet alleen tekort in uren die minder kosten (hoogstens EUR "
+                    f"{top:.2f}); in de dure uren schiet hij niet tekort. Extra inkopen "
+                    f"loont dus NIET."
+                )
         else:
             pays = False
             tail = "De accu schiet nergens tekort, dus extra inkopen loont NIET."
@@ -1812,6 +1860,28 @@ class BatteryCoordinator:
     def _may_discharge(self, name: str, unit: UnitState) -> bool:
         """Is this pack allowed out, given its floor and its recovery?"""
         return unit.soc > self._discharge_floor(unit) and not self.recovering[name]
+
+    def _release_level(self, unit: UnitState) -> float:
+        """The SoC a pack held after emptying discharges again from."""
+        return self._discharge_floor(unit) + max(self._discharge_recovery, 0.0)
+
+    def _binding_reserve(self) -> float | None:
+        """The SoC reserve, when it is what stops a pack - not its own limit.
+
+        Said by name wherever the packs stand still for it (13 December):
+        "reserve bereikt" alone did not say that the reserve stood at 60 %,
+        nor that it holds the charge back in the peak as well.
+        """
+        if self.soc_reserve <= 0:
+            return None
+        limits = [
+            unit.discharge_limit
+            for unit in (self._unit_snapshot(cfg) for cfg in self._units)
+            if unit.online
+        ]
+        if limits and self.soc_reserve > min(limits):
+            return self.soc_reserve
+        return None
 
     def _gain(self, error: float) -> float:
         """How hard to act on this error - which depends on which way it points.
@@ -3475,11 +3545,14 @@ class BatteryCoordinator:
             elif on_floor and (floor_only or not paying):
                 # to the minimum, and no further - above it the margin decides,
                 # and it did not pick this slot
-                ceiling = self._bound_ceiling(self.buy_ceiling_min)
+                ceiling = self._bound_ceiling(self._minimum_target() or self.buy_ceiling_min)
                 self._floor_only_slot = key
                 why = "minimum"
             elif on_floor:
-                ceiling = max(ceiling, self._bound_ceiling(self.buy_ceiling_min))
+                ceiling = max(
+                    ceiling,
+                    self._bound_ceiling(self._minimum_target() or self.buy_ceiling_min),
+                )
             elif not paying:
                 # the goal is in: it has had its slot, and the margin did not want it
                 if self._buying_slot == key:
@@ -4020,7 +4093,10 @@ class BatteryCoordinator:
         """
         if self.buy_ceiling_min <= 0 or not slots or self._full_charge_minutes <= 0:
             return []
-        needed = self.hours_of_charge_needed(ceiling=self.buy_ceiling_min)
+        target = self._minimum_target()
+        if target is None:
+            return []
+        needed = self.hours_of_charge_needed(ceiling=target)
         if not needed:
             return []
         end = self._next_peak_start(slots, now)
@@ -4035,10 +4111,63 @@ class BatteryCoordinator:
         line = self._peak_level(slots, now)
         if line is not None:
             slots = [s for s in slots if s.price < line]
-        return slots_to_buy(
+        picked = slots_to_buy(
             slots, now, max(self._cheap_hours, needed), PRICE_WINDOW_HOURS, 0.0,
             needed, until=end,
         )
+        # Packs waiting to recover from empty give nothing back below their
+        # release level, so a purchase that cannot get them there before the
+        # peak only locks the money in. 11 December, 21:45: emptied at 21:12,
+        # the minimum bought the one quarter before a 22:00 "peak" - 1.7 kWh
+        # at EUR 0.371 - which lifted them to 11 %, and the latch held all of
+        # it until morning.
+        release = self._recovering_release()
+        if picked and release is not None:
+            reach = self.hours_of_charge_needed(ceiling=release) or 0.0
+            have = sum(
+                (min(s.end, end) - max(s.start, now)).total_seconds() / 3600.0
+                for s in picked
+            )
+            if have + 1e-6 < reach:
+                return []
+        return picked
+
+    def _recovering_release(self) -> float | None:
+        """The highest release level among packs waiting to recover, if any."""
+        levels = [
+            self._release_level(unit)
+            for cfg in self._units
+            if self.recovering.get(cfg.name)
+            and (unit := self._unit_snapshot(cfg)).online
+        ]
+        return max(levels) if levels else None
+
+    def _minimum_target(self) -> float | None:
+        """The level "minimaal laden" buys to - None when that gives the peak nothing.
+
+        The minimum is charge for the peak. Two ways a purchase towards it
+        can give the peak nothing (12 December):
+
+        - the floor already holds it. With the SoC reserve raised to about
+          60 %, the minimum still bought 1.7 kWh "tot het minimum van 25 %" -
+          all of it under the reserve, where nothing comes out in any hour.
+        - packs that emptied discharge again only from their release level.
+          Bought to a minimum under it, the charge stays locked through the
+          peak; so the purchase goes to the release level, which is the
+          least that lets any of it out.
+        """
+        level = self.buy_ceiling_min
+        if level <= 0:
+            return None
+        online = [
+            unit for unit in (self._unit_snapshot(cfg) for cfg in self._units) if unit.online
+        ]
+        if online and all(level <= self._discharge_floor(unit) for unit in online):
+            return None
+        release = self._recovering_release()
+        if release is not None:
+            level = max(level, release)
+        return min(level, 100.0)
 
     def _dear(self, slots, now) -> list:
         """The dear slots of the window ahead - see `dear_slots`."""
@@ -4097,8 +4226,13 @@ class BatteryCoordinator:
         if not held:
             return False
         # packs at their floor have nothing to keep: "leeg" says it better
-        # than "houdt het minimum vast" at 5 % (12 November, 21:23)
-        if all(s.soc <= self._discharge_floor(s) for s in online.values() if s.soc is not None):
+        # than "houdt het minimum vast" at 5 % (12 November, 21:23). Nor do
+        # packs still waiting to recover from empty: from 22:00 on 11 December
+        # it said "houdt het minimum van 25 % vast" for six hours at 10-11 %,
+        # when what held them was "na leeg".
+        if not any(
+            self._may_discharge(name, s) for name, s in online.items() if s.soc is not None
+        ):
             return False
         level = sum(soc * size for soc, size in held) / sum(size for _, size in held)
         if level > self.buy_ceiling_min:
@@ -6633,6 +6767,18 @@ class BatteryCoordinator:
         price = sum(s.price for s in peak) / len(peak)
         return f"bewaart voor de piek van {day}{start:%H:%M}, gem. €{price:.2f}"
 
+    def _recovering_words(self) -> str:
+        """"na leeg", with the level it waits for - the number is the news."""
+        levels = [
+            self._release_level(unit)
+            for cfg in self._units
+            if self.recovering.get(cfg.name)
+            and (unit := self._unit_snapshot(cfg)).online
+        ]
+        if not levels:
+            return "na leeg: ontlaadt pas weer na terugladen"
+        return f"na leeg: ontlaadt pas weer vanaf {max(levels):.0f} %"
+
     def _doing(self, commanded: float, verdict: dict | None) -> str:
         """One line, in the owner's language, of what this tick did and why.
 
@@ -6660,10 +6806,17 @@ class BatteryCoordinator:
                     f"{self.goal_remaining_kwh():.1f} kWh), ook al loont het niet"
                 )
             elif why == "minimum":
+                target = self._minimum_target() or self.buy_ceiling_min
                 said = (
                     f"koopt {watts} W tot het minimum van "
                     f"{self.buy_ceiling_min:.0f} %, ook al loont het niet"
                 )
+                if target > self.buy_ceiling_min + 0.5:
+                    said = (
+                        f"koopt {watts} W tot {target:.0f} %: het minimum is "
+                        f"{self.buy_ceiling_min:.0f} %, maar na leeg ontlaadt hij pas "
+                        f"vanaf {target:.0f} %; ook al loont het niet"
+                    )
             else:
                 said = {
                     "pays": f"koopt {watts} W: goedkoop kwartier, loont",
@@ -6692,9 +6845,9 @@ class BatteryCoordinator:
                 POLICY_SAVE_FOR_PEAK: self._saving_for(),
                 POLICY_MINIMUM_HOLD: f"houdt het minimum van {self.buy_ceiling_min:.0f} % vast voor de piek",
                 POLICY_BIG_LOAD: f"grote verbruiker ({round(self.big_load_w())} W) via het net",
-                POLICY_SOC_RESERVE: "reserve bereikt",
+                POLICY_SOC_RESERVE: f"SoC-reserve van {self.soc_reserve:.0f} % bereikt",
                 POLICY_PACKS_EMPTY: "accu's leeg",
-                POLICY_RECOVERING: "na leeg: ontlaadt pas weer na terugladen",
+                POLICY_RECOVERING: self._recovering_words(),
                 POLICY_PACKS_FULL: "accu's vol",
                 POLICY_MODE_CHARGE_ONLY: "stand: alleen laden",
                 POLICY_MODE_DISCHARGE_ONLY: "stand: alleen ontladen",

@@ -131,7 +131,7 @@ What each row carries:
 
 | column | meaning |
 | --- | --- |
-| `doing` | what this tick did, in one Dutch sentence. It is the second column, so it is the first thing to read, e.g. *koopt 7000 W voor het dagdoel (nog 9.4 kWh), ook al loont het niet*, *verkoopt 7000 W aan het net*, *laadt 1200 W zon-overschot op (na leeg: ontlaadt pas weer na terugladen)*. It is built from what the packs were told, so a setpoint too small to send reads as *staat stil*. A dry run starts with *proefdraai:* |
+| `doing` | what this tick did, in one Dutch sentence. It is the second column, so it is the first thing to read, e.g. *koopt 7000 W voor het dagdoel (nog 9.4 kWh), ook al loont het niet*, *verkoopt 7000 W aan het net*, *laadt 1200 W zon-overschot op (na leeg: ontlaadt pas weer vanaf 20 %)*, *staat stil (SoC-reserve van 60 % bereikt)*. It is built from what the packs were told, so a setpoint too small to send reads as *staat stil*. A dry run starts with *proefdraai:* |
 | `grid_w` | the meter, as used (reconstructed in a shadow run) |
 | `observed_grid_w` | what the meter actually said |
 | `error_w`, `sp_before_w`, `sp_wanted_w`, `setpoint_w` | the whole integrator step |
@@ -844,8 +844,8 @@ acts in Dynamic tariff — see [Selling to the grid](#selling-to-the-grid).
 
 | Number | What it does |
 | --- | --- |
-| **SoC reserve** | Charge held back, in every mode. Raises each pack's *own* discharge floor rather than clamping the pair, so the split tapers towards it and a fuller pack carries the load alone. 0 = off. |
-| **Minimum charge** (*Minimaal laden*) | A level. Below it, the packs are bought up to it in the cheapest hours before the coming peak, whether or not the margin says it pays — but never in a slot at peak level. It is also the floor under the computed charge ceiling. 0 = off. |
+| **SoC reserve** | Charge held back, in every mode **and in every hour, the peak included**: what is under it never comes out. Raises each pack's *own* discharge floor rather than clamping the pair, so the split tapers towards it and a fuller pack carries the load alone. For charge in hand *for a peak*, use **Minimum charge** instead. The status names it with its value, *staat stil (SoC-reserve van 60 % bereikt)*, and so do the plan in words and the AI card. 0 = off. |
+| **Minimum charge** (*Minimaal laden*) | A level. Below it, the packs are bought up to it in the cheapest hours before the coming peak, whether or not the margin says it pays — but never in a slot at peak level, never when it lies at or under the discharge floor (nothing bought there comes out), and after the packs emptied, up to where they are let out again or not at all. It is also the floor under the computed charge ceiling. 0 = off. |
 | **Day goal** (*Dagdoel*) | An amount in kWh to put into the packs each day, sun included. It is bought only in the day's cheapest hours, and only when tomorrow is not cheaper. Whatever does not fit is let go. 0 = off. |
 | **Buy up to: at most** | Cap on the computed charge ceiling. Use it when the forecast under-reads, which would otherwise let it buy more than needed. |
 | **Sell down to: at least** | How far selling to the grid may empty a pack. The reserve still applies underneath; the higher of the two wins. |
@@ -877,7 +877,8 @@ capped — that would be throwing sun away.
 | **Standby load** | What the house draws while everyone sleeps, in W: last night's lowest five minutes between 01:00 and 05:00, meter plus packs. The attributes add when that was (`lowest_at`), the `night_average_w`, the `average_7_nights_w`, what it comes to in a year (`per_year_kwh`), `tonight_lowest_w` while the night is being measured, and the last 30 nights in `history`. See [Standby load](#standby-load-sluipverbruik). | never (unknown until the first night) |
 | **Smart trading status** | `selling`, `would_sell` (shadow), `waiting`, `off` or `not_dynamic`. The attributes carry the three prices it weighed — `export_value_eur_kwh`, `refill_eur_kwh`, `wear_eur_kwh` — the `margin_eur_kwh` they come to, and `why` it is not selling. | never |
 | **AI assistant** | `off`, `ready`, `busy`, `downloading` (Ollama fetching the model) or `error`. The attributes carry the `provider` and `model`, whether the `adviser` and `airco` steward are on, `last_asked`, `last_reason`, `last_answer`, `last_dropped` (what the checks left out, and why), `last_duration_s`, `last_error`, `download_progress`, and what the airco steward is asking (`airco_question`) or has switched off (`airco_off`). See [Advice from a local language model](#advice-from-a-local-language-model). | never |
-| **Plan in words** | What the packs do this hour, in words: *levert aan het huis*, *houdt vast voor de piek van 17:00 (het net levert het huis)*, *laadt van het net*, *verkoopt aan het net*, *accu leeg: het net levert het huis*. The attributes carry the stretches of the next 24 hours (`blocks`: day, from, to, what, mean price) and the same as one sentence (`text`). | when there are no prices |
+| **Plan in words** | What the packs do this hour, in words: *levert aan het huis*, *houdt vast voor de piek van 17:00 (het net levert het huis)*, *laadt van het net*, *verkoopt aan het net*, *accu leeg: het net levert het huis* - or, when it is the SoC reserve that stops them, *accu op de SoC-reserve van 60 %: het net levert het huis*. The attributes carry the stretches of the next 24 hours (`blocks`: day, from, to, what, mean price) and the same as one sentence (`text`). | when there are no prices |
+| **Changes** (*Wijzigingen*) | Who changed which setting, and when: the last change in one line, *13-12 18:02 Mischa: SoC-reserve 60 → 0 %*. The attributes carry the last fifty (`changes`: at, what, from, to, unit, who, by), for the AI card; the list is not kept in the database. See *Who changed what* below. | before the first change |
 | **AI house profile** | When the house's patterns were last worked out. The attributes are what the model reads: `presence` (when somebody is home, in words, and `presence_shared`), `airco` (running hours against the outdoor temperature), the hour-by-hour figures behind them, and the `diary` of the last seven days. | until the first night |
 | **Expected charge** | The charge the forecast expected for now, three hours before — its history is the expected line, to set beside the packs' own charge. Attributes: `actual_soc`, `deviation` (points above or below), `lead_hours`. | nothing taken down for now yet (unknown) |
 | **Plan** | Today's cheap and dear hours with their prices, plus the numbers the ceiling was computed from, all in attributes. The series (`hours`, `forecast`, `cheap_hours`, `dear_hours`) are kept out of the recorder: two days of quarters is some 50 kB, and it takes 16. Its `hours` attribute is the whole series, each slot carrying the `role` it belongs to — `cheap`, `dear` or `normal` — which is what the card's chart is drawn from. | never |
@@ -1105,6 +1106,19 @@ so the minimum never buys at that peak's price. A slot within the price margin
 of the peak's cheapest dear slot counts as peak too. On 1 November, 19:30 at
 EUR 0.487 fell just outside the dearest hours, and the minimum bought it. Once a peak has passed, the
 next one is tomorrow's.
+
+The minimum buys only what can come out in the peak (12 December). With the
+**SoC reserve** at about 60 % and the minimum at 25 %, it still bought 1.7 kWh
+"tot het minimum van 25 %" at EUR 0.343 - all of it under the reserve. Now a
+minimum at or under the discharge floor buys nothing. And packs that emptied
+discharge again only from their release level (their floor plus **Discharge
+recovery**): on 11 December at 21:45 the minimum bought the one quarter before
+a 22:00 peak, 1.7 kWh at EUR 0.371, which lifted the packs to 11 % - under the
+20 % they are let out from, so all of it stayed in until the morning. Now,
+after empty, the minimum buys up to the release level when that is above it,
+and buys nothing when the slots before the peak cannot get the packs there.
+The status says so: *koopt 7000 W tot 30 %: het minimum is 25 %, maar na leeg
+ontlaadt hij pas vanaf 30 %*.
 
 Until 1 November it aimed at midnight instead, as asked on 24 September. On
 the evenings of 30 and 31 October that had it buying 20 kWh at EUR 0.42-0.43
@@ -1394,8 +1408,11 @@ bridge into the evening. With *Minimum charge* at 0 nothing is held back
 here, because "buy nothing before the evening peak" is exactly the fault above
 arriving from the other direction.
 
-If you want charge in hand for the *morning* peak regardless, that is what
-**SoC reserve** is for: it stops the packs discharging below it at any hour.
+If you want charge in hand for the *morning* peak regardless, raise **Minimum
+charge**: it is bought in the cheapest hours before the peak and goes out in
+it. Not the **SoC reserve**: that stops the packs discharging below it at
+*every* hour, the peak included. On 12 December, with it raised to about 60 %,
+the packs stood still at 24 % through the whole evening peak.
 
 **When the packs can carry the peak alone, any cheaper window will do.** The
 margin on the hold exists so the packs do not meet a peak emptier for a
@@ -1962,8 +1979,10 @@ levert het huis*. The adviser and the chat read the same sentence.
 (`custom:battery-management-ai-card`) puts it on one card: who answers and how
 it went, the advice beside your own values and what the checks left out, when
 the packs charge and discharge, what it learned about the house and the diary,
-a chat, and the **history** of what it did - every advice, every chat, every
-airco question - newest first. It finds its entities by itself. For a dashboard
+a chat, the **history** of what it did - every advice, every chat, every
+airco question - newest first, five to a page, and **who changed what** (below),
+also five to a page. A SoC reserve above 0 is named at the top, with the
+reminder that it holds in the peak too. It finds its entities by itself. For a dashboard
 of its own: Settings → Dashboards → Add dashboard → *New dashboard from
 scratch*, open it, ⋮ → Edit → ⋮ → *Raw configuration editor*, and paste:
 
@@ -1978,6 +1997,28 @@ views:
 
 Or add it to an existing dashboard from the card picker ("Battery Management
 AI").
+
+**Who changed what.** "maak ook een log aan wie dit heeft aangepast" (13
+December, after the SoC reserve had gone up to about 60 % on 12 December and
+nothing said by whom). Every change to one of the integration's settings - its
+numbers, switches and selects - is written down with who made it:
+
+- **a person**, by name: the change carries their user id, from the
+  dashboard, the app or Assist;
+- **an automation or a script**, by its name: *automatisering 'Reserve voor de
+  avond'*; a script a person started reads *Mischa via script 'Reserve omhoog'*;
+- **the AI**: an advice laid over the settings, from the *AI-adviseur* or the
+  *AI-chat*, with what and until when, and whether it was applied;
+- **the options**: what changed under Configure, *via Configureren* (Home
+  Assistant does not say who there). API keys are never written down, only
+  that they changed;
+- **Battery Management zelf** for whatever is left.
+
+One file a day in `config/battery_management_changes/YYYY-MM-DD.jsonl`, the
+last fifty on the **Changes** sensor and the AI card, and in what the adviser
+and the chat read - so *wie heeft de reserve aangepast?* gets an answer. It
+starts with this version; for a change before it, Home Assistant's own
+**Logbook** (Settings → Logbook, pick the entity) shows who did it.
 
 Use either this or the blueprints below, not both: two advisers would
 overrule each other every hour.

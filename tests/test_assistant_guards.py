@@ -357,7 +357,9 @@ async def test_the_2120_advice_a_shortfall_in_normal_hours_buys_nothing(
     assert context["short_kwh_by_role"]["dear"] == 0.0
     assert context["short_kwh_by_role"]["normal"] > 10
     assert context["buying"]["pays"] is False
-    assert "de dure uren haalt hij al. Extra inkopen loont dus NIET." in context["buying"]["says"]
+    assert "in de dure uren schiet hij niet tekort. Extra inkopen loont dus NIET." in (
+        context["buying"]["says"]
+    )
 
     answer = {**ANSWER_2044, "price_margin": None,
               "reason": "Er is een tekort van 15.62 kWh in normale uren en de accu is slechts "
