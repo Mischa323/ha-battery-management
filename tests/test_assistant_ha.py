@@ -553,18 +553,31 @@ async def test_nee_holds_for_the_dear_stretch(hass: HomeAssistant, steward):
     assert len(provider.asked) == 2
 
 
-async def test_no_answer_is_a_no_for_now(hass: HomeAssistant, steward):
+async def test_no_answer_is_a_no_for_this_dear_stretch(hass: HomeAssistant, steward):
+    """19 December: asked at 14:15, 15:26 and 16:37, nobody answered. No
+    answer now holds like a Nee: not again until the dear hours end."""
     house(hass)
     Recorder(hass)
     provider = Answers({"switch_off": ["climate.woonkamer"], "reason": "duur"})
-    helper = await steward(provider)
+    coordinator = Coordinator(price=0.95)
+    helper = await steward(provider, coordinator)
     await helper._airco_tick()
 
     helper.pending["asked_at"] -= timedelta(minutes=11)
     await helper._airco_tick()
 
     assert helper.pending is None
-    assert helper.quiet_until > dt_util.utcnow()
+    assert helper.declined
+    helper.last_airco_ask = None
+    helper.quiet_until = None
+    await helper._airco_tick()
+    assert len(provider.asked) == 1                  # not again this stretch
+
+    coordinator.price = 0.30                          # the dear hours end
+    await helper._airco_tick()
+    coordinator.price = 0.95                          # and a new stretch begins
+    await helper._airco_tick()
+    assert len(provider.asked) == 2
 
 
 async def test_an_answer_to_an_old_question_does_nothing(hass: HomeAssistant, steward):

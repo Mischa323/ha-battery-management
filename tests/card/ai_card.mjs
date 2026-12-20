@@ -257,6 +257,14 @@ function render(overrides) {
   const { card } = render();
   check("five or fewer: no pager at all", !html("aihistory").includes("pager"), html("aihistory"));
 }
+{
+  // 20 December: an answer without advice leaves the standing one, and says so
+  render({ "sensor.meterkast_battery_management_ai_assistant": { state: "ready", attributes: {
+    ...ASSISTANT, history: [{ time: "20-12 02:05", job: "advice", action: "no_advice",
+      reason: "geen reden", kept: "het advies van 01:05 blijft staan tot 13:05" }] } } });
+  check("a kept advice is said in the history",
+    html("aihistory").includes("↺ het advies van 01:05 blijft staan tot 13:05"), html("aihistory"));
+}
 
 {
   render({ "number.meterkast_battery_management_soc_reserve": { state: "0", attributes: {} },

@@ -353,6 +353,9 @@ async def test_the_2120_advice_a_shortfall_in_normal_hours_buys_nothing(
     co = system.coordinator
     co.draw_profile = {h: 1500.0 for h in range(24)}
     co.draw_profile_weekend = dict(co.draw_profile)
+    # without a day goal of its own: since 20 December the plan counts
+    # tomorrow's goal purchase, which would fill the night's shortfall
+    co.day_goal_kwh = 0.0
     context = co.ai_context()
     assert context["short_kwh_by_role"]["dear"] == 0.0
     assert context["short_kwh_by_role"]["normal"] > 10
@@ -383,3 +386,67 @@ async def test_nowhere_short_says_so(trading, monkeypatch, tmp_path):
     assert buying["says"].endswith("De accu schiet nergens tekort, dus extra inkopen loont NIET.")
     assert buying["short_worth_buying_kwh"] == 0
 
+
+
+# -- an advice stands until it ends (20 December) -------------------------------
+
+
+@pytest.mark.parametrize("answer", [
+    # "meer inkopen", rightly dropped: nothing of the answer is left
+    ANSWER_2044,
+    # nothing to advise at all
+    {"advise": False, "intents": [], "reason": "gewone dag", "hours": None,
+     "price_margin": None, "trade_margin": None, "sell_floor": None,
+     "minimum_charge": None, "day_goal": None},
+])
+async def test_an_answer_without_advice_leaves_the_standing_one(
+    trading, monkeypatch, tmp_path, answer
+):
+    """19 December: the model leaned towards buying more one hour and less the
+    next. Each time "meer inkopen" was dropped the advice standing was
+    cleared, and the next hour set again - the day goal went 10 -> 20 -> 10
+    twenty-two times, and the night of the 20th bought for 20. Now an advice
+    stands until it ends or a new one replaces it."""
+    system, entry = evening(trading, monkeypatch, tmp_path)
+    co = system.coordinator
+    await co.async_set_advice(
+        {"day_goal": 10.0, "minimum_charge": 20.0}, reason="loont niet",
+        until=EVENING + timedelta(hours=8), source="ai",
+    )
+    helper = Assistant(system.hass, entry, co, provider=Says(answer), logbook_dir=str(tmp_path))
+
+    await helper.async_advise()
+
+    report = co.advice_report()
+    assert report["state"] != "none"
+    assert report["values"] == {"day_goal": 10.0, "minimum_charge": 20.0}
+    records = [json.loads(line) for f in tmp_path.iterdir() for line in f.read_text().splitlines()]
+    assert records[-1]["action"] == "no_advice" and records[-1]["cleared"] is False
+    assert records[-1]["kept"].startswith("het advies van 19:44 blijft staan tot 03:44")
+    assert helper.report()["history"][-1]["kept"] == records[-1]["kept"]
+
+
+async def test_a_new_advice_still_replaces_it(trading, monkeypatch, tmp_path):
+    system, entry = evening(trading, monkeypatch, tmp_path, dear=0.98)
+    co = system.coordinator
+    co.draw_profile = {h: 600.0 for h in range(24)} | {15: 15000.0, 16: 15000.0, 17: 15000.0}
+    co.draw_profile_weekend = dict(co.draw_profile)
+    await co.async_set_advice({"day_goal": 10.0}, reason="eerder", source="ai",
+                              until=EVENING + timedelta(hours=8))
+    helper = Assistant(system.hass, entry, co, provider=Says(ANSWER_2044),
+                       logbook_dir=str(tmp_path))
+
+    await helper.async_advise()
+
+    assert co.advice_report()["values"] == {"day_goal": 25.0}
+
+
+async def test_without_one_standing_nothing_is_said_to_be_kept(trading, monkeypatch, tmp_path):
+    system, entry = evening(trading, monkeypatch, tmp_path)
+    helper = Assistant(system.hass, entry, system.coordinator, provider=Says(ANSWER_2044),
+                       logbook_dir=str(tmp_path))
+
+    await helper.async_advise()
+
+    records = [json.loads(line) for f in tmp_path.iterdir() for line in f.read_text().splitlines()]
+    assert "kept" not in records[-1]

@@ -104,7 +104,10 @@ async def test_it_is_asked_with_the_context_the_algorithm_worked_out(trading):
     assert "Twee personen." in asked["prompt"]
 
 
-async def test_no_reason_today_takes_back_its_own_advice(trading):
+async def test_no_reason_today_leaves_its_own_advice_until_it_ends(trading):
+    """Until 20 December "a gewone dag" took the advice back - and a model
+    that leans one way one hour and the other the next flipped the plan
+    every hour. The advice stands until it ends, or a new one replaces it."""
     system = trading()
     provider = Answers(
         {"advise": True, "intents": ["minder_verkopen"], "reason": "piek", "hours": 6,
@@ -117,7 +120,7 @@ async def test_no_reason_today_takes_back_its_own_advice(trading):
     assert system.coordinator.advice_report()["state"] == "shadow"
     await helper.async_advise()
 
-    assert system.coordinator.advice_report()["state"] == "none"
+    assert system.coordinator.advice_report()["values"] == {"sell_floor": 70.0}
     assert helper.report()["last_reason"] == "Een gewone dag"
 
 

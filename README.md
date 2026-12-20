@@ -1140,6 +1140,15 @@ packs' full power:
   Once tomorrow's prices are out, a cheaper afternoon tomorrow beats this
   evening.
 
+Once tomorrow's prices are out, the plan also counts **tomorrow's** goal, in
+tomorrow's cheapest slots, as the purchase it will be (20 December). Until
+then it saw it only after midnight. On 19 December it so kept the packs at
+50 % through the evening peak at EUR 0.32 for the next day's at 0.39, and that
+night the goal bought them up to 93 % all the same - so full that the next
+noon they ran in the normal hours to make room. Now the peak tomorrow sees the
+night's purchase in front of it, and today's charge goes out today. The plan
+card and the plan in words show it: *morgen 03:00-05:00 laadt van het net*.
+
 Neither is ever more than the room below "Buy up to: at most". The plan card
 says what each one is doing. The Plan sensor carries `floor` (`to`, `hours`)
 and `goal` (`kwh`, `done_kwh`, `remaining_kwh`, `hours`). Set both to 0 to
@@ -1893,7 +1902,8 @@ decision every 15 seconds is still the algorithm's; only its inputs move.
    Home Assistant app phones are offered: only they can answer *Ja* or
    *Nee*), the price to ask from and the comfort bounds. Same rules as the
    blueprint: nothing is switched without a *Ja*. A *Nee* holds until the dear
-   hours are over, no answer in ten minutes counts as a no for the next hour,
+   hours are over, and so does no answer in ten minutes (until 20 December it
+   counted for an hour, and on 19 December the phone was asked three times),
    and what went off comes back exactly as it was - through Home Assistant's
    own reproduce-state, from a snapshot that survives a restart - as soon as
    someone comes home or the price drops under the threshold.
@@ -1921,7 +1931,13 @@ before the cheap hours began. So now:
   (6 December, 21:20);
 - an advice about buying lasts at least through the cheap stretch it is about,
   one about holding or selling through the dear stretch (never beyond 24 h);
-- a knob set to the owner's own value is no advice and is left out.
+- a knob set to the owner's own value is no advice and is left out;
+- an answer that leaves no advice - nothing to advise, or all of it dropped -
+  does not take back the advice standing: that runs until it ends, or a new
+  one replaces it. Until 20 December it did, and the model, leaning towards
+  buying more one hour and less the next, flipped the day goal between 10 and
+  20 kWh twenty-two times on 19 December. The history says *het advies van
+  13:05 blijft staan tot 01:05*.
 
 What was dropped, and why, is on the **AI assistant** sensor (`last_dropped`)
 and in the logbook. The context it reads now says, per hour, what the house is

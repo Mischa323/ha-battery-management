@@ -3910,6 +3910,7 @@ class BatteryManagementAiCard extends HTMLElement {
           (h.reply ? `<div class="why">AI: ${esc(h.reply)}</div>` : "") +
           (h.reason && !h.reply ? `<div class="why">${esc(h.reason)}</div>` : "") +
           (h.dropped || []).map((d) => `<div class="why">✕ ${esc(d)}</div>`).join("") +
+          (h.kept ? `<div class="why">↺ ${esc(h.kept)}</div>` : "") +
           (h.error ? `<div class="why">fout: ${esc(h.error)}</div>` : "") +
           "</div>").join("") + history.pager
       : '<div class="muted note">Nog niets gedaan.</div>';
