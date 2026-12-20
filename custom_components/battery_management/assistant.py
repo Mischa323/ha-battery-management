@@ -944,6 +944,14 @@ KNOB_NAMES = {
 }
 
 
+def _hhmm(iso) -> str:
+    """"13:05" from an ISO time, in local time; "?" when there is none."""
+    try:
+        return dt_util.as_local(datetime.fromisoformat(str(iso))).strftime("%H:%M")
+    except (TypeError, ValueError):
+        return "?"
+
+
 def compact(record: dict) -> dict:
     """One logbook record as a line of history: when, what, and why."""
     answer = record.get("answer") if isinstance(record.get("answer"), dict) else {}
@@ -962,6 +970,7 @@ def compact(record: dict) -> dict:
         "applied": record.get("applied"),
         "reason": str(answer.get("reason") or "")[:200] or None,
         "dropped": [str(d)[:160] for d in (record.get("dropped") or [])][:4],
+        "kept": record.get("kept"),
         "error": str(record.get("error"))[:160] if record.get("error") else None,
     }
     if record.get("job") == "chat":
@@ -1564,17 +1573,28 @@ class Assistant:
                 return {"action": "advice", "advice": kept, "until": until.isoformat(),
                         "intents": intents, "dropped": notes,
                         "applied": bool(self.coordinator.ai_advice_live)}
-        # no reason today, or nothing of it stood: the newest word is the
-        # advice, so none of ours stands either
-        standing = getattr(self.coordinator, "_advice", None) or {}
-        cleared = standing.get("source") == "ai"
-        if cleared:
-            await self.coordinator.async_clear_advice()
+        # No advice from this answer. Until 20 December that cleared the one
+        # standing, as "the newest word": but the model leans one way one
+        # hour and the other the next, and when "meer inkopen" is rightly
+        # dropped there is nothing left of the answer. On 19 December the
+        # day goal went 10 -> 20 -> 10 twenty-two times, and the night of the
+        # 20th bought for 20 because the advice had just been cleared. An
+        # advice now stands until it ends, or until a new one replaces it.
         if advise and values and not notes:
             notes.append("alleen je eigen waarden: niets te adviseren")
+        standing = self.coordinator._advice_current() or {}
+        kept = None
+        if standing.get("source") == "ai":
+            kept = (
+                f"het advies van {_hhmm(standing.get('set_at'))} blijft staan tot "
+                f"{_hhmm(standing.get('until'))}"
+            )
         self._record("advice", reason=reason or "geen advies", answer={},
                      dropped=notes, duration=duration)
-        return {"action": "no_advice", "cleared": cleared, "dropped": notes}
+        out = {"action": "no_advice", "cleared": False, "dropped": notes}
+        if kept:
+            out["kept"] = kept
+        return out
 
     async def _log(self, record: dict) -> None:
         full = {
@@ -1750,11 +1770,15 @@ class Assistant:
             return
         if self.pending is not None:
             if now - self.pending["asked_at"] > timedelta(minutes=QUESTION_MINUTES):
-                # no answer is a no for now
+                # No answer is a Nee for this dear stretch, as a Nee is. It was
+                # a no for an hour, and on 19 December the phone was asked at
+                # 14:15, 15:26 and 16:37 with nobody answering any of them.
                 await self._log({"job": "airco", "action": "no_answer",
-                                 "chosen": self.pending["chosen"]})
+                                 "chosen": self.pending["chosen"],
+                                 "note": "geen antwoord: geldt als Nee voor dit dure blok"})
                 self.pending = None
-                self.quiet_until = now + timedelta(minutes=QUIET_MINUTES)
+                self.declined = True
+                await self._save()
                 self._changed()
             return
         if self.declined:

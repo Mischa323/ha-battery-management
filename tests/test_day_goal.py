@@ -24,6 +24,7 @@ from custom_components.battery_management.const import POLICY_DYNAMIC_CHARGE, TR
 
 from .conftest import GRID_SENSOR
 from .test_trade_fill import AFTERNOON, afternoon, prices  # noqa: F401
+from .test_trade_sell import PRICE_SENSOR
 from .test_trade_sell import trading  # noqa: F401
 
 #: 18 October in miniature: nothing pays - 13:00-15:00 at 0.338, 0.39 otherwise
@@ -50,8 +51,13 @@ def day(afternoon, monkeypatch):
     return _build
 
 
-def bought(system):
-    return [h for h in system.coordinator.plan()["hours"] if h["buy"]]
+def bought(system, day=0):
+    """The plan's buying hours on one day: today, or tomorrow with day=1."""
+    start = AFTERNOON.replace(hour=0) + timedelta(days=day)
+    return [
+        h for h in system.coordinator.plan()["hours"]
+        if h["buy"] and start.isoformat() <= h["start"] < (start + timedelta(days=1)).isoformat()
+    ]
 
 
 def at(monkeypatch, moment):
@@ -284,3 +290,34 @@ async def test_the_goal_buys_past_the_sun_s_ceiling(day, monkeypatch):
 
     assert co.active_policy == POLICY_DYNAMIC_CHARGE
     assert co.tick_log[-1]["buy_why"] == "day_goal"
+
+
+# -- tomorrow's goal, in the plan (20 December) ---------------------------------
+
+
+def test_tomorrows_goal_is_in_the_plan_once_its_prices_are_out(day):
+    """19 December: the plan kept the packs at 50 % through the evening peak
+    for the next day's, and that night the goal bought them full all the
+    same. The goal is bought whatever it costs, in the day's cheapest slots:
+    once tomorrow's prices are out, where is known."""
+    system = day(done_kwh=14.0, **DEAR_DAY, overrides={24 + 3: 0.25, 24 + 4: 0.25})
+
+    assert {h["start"][11:13] for h in bought(system, day=1)} == {"03", "04"}
+    assert bought(system) == []                     # today's is in already
+
+
+def test_not_without_a_goal(day):
+    assert bought(day(goal=0.0, **DEAR_DAY, overrides={24 + 3: 0.25}), day=1) == []
+
+
+def test_not_while_only_part_of_tomorrow_is_known(day):
+    """Ranked over part of the day, the cheapest would be a guess."""
+    system = day(done_kwh=14.0, **DEAR_DAY, overrides={24 + 3: 0.25, 24 + 4: 0.25})
+    state = system.hass.states.get(PRICE_SENSOR)
+    cut = (AFTERNOON.replace(hour=0) + timedelta(days=1, hours=12)).isoformat()
+    system.hass.states.set(PRICE_SENSOR, state.state, {
+        key: [row for row in rows if row["start"] < cut]
+        for key, rows in state.attributes.items()
+    })
+
+    assert bought(system, day=1) == []

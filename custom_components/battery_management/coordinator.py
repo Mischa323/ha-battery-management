@@ -4075,6 +4075,39 @@ class BatteryCoordinator:
         soon = {_slot_key(s) for s in cover(remaining, ahead)}
         return [s for s in today if s.end > now and _slot_key(s) in day and _slot_key(s) in soon]
 
+    def _tomorrow_goal_slots(self, slots, now) -> list:
+        """The slots tomorrow's day goal will buy in - for the plan (20 December).
+
+        The day goal is bought whatever the margin says, in the day's cheapest
+        slots, so once tomorrow's prices are in it is known where that will
+        be. The plan did not count it until midnight. On 19 December it so
+        kept the packs at 50 % through the evening peak at EUR 0.32 for the
+        next day's at 0.39 - and that night the goal bought them up to 93 %
+        all the same, so full that on the 20th they ran in the normal hours
+        at noon to make room, and stood still again in the evening peak, for
+        the 21st. Counted here, tomorrow's peak sees the night's purchase in
+        front of it, as it will be. An expectation for the plan only: the
+        tick buys in it once tomorrow has begun, through `_goal_slots`.
+
+        Only with tomorrow's whole day of prices: ranked over part of it, the
+        cheapest would be a guess.
+        """
+        goal = self.day_goal_kwh
+        power = self._charge_kw()
+        if goal < GOAL_DONE_KWH or not slots or power <= 0 or self._full_charge_minutes <= 0:
+            return []
+        local = dt_util.as_local(now)
+        start = dt_util.start_of_local_day(local + timedelta(days=1))
+        end = dt_util.start_of_local_day(local + timedelta(days=2))
+        tomorrow = slots_between(slots, start, end)
+        if not tomorrow:
+            return []
+        covered = sum((s.end - s.start).total_seconds() for s in tomorrow)
+        if covered < (end - start).total_seconds() - 1800:
+            return []
+        span = min((s.end - s.start).total_seconds() for s in tomorrow) / 3600.0
+        return pick_cheapest(tomorrow, math.ceil(goal / power / span - 1e-9) * span)
+
     def _floor_slots(self, slots, now) -> list:
         """The cheapest slots before the coming peak that reach "minimaal laden".
 
@@ -4628,7 +4661,11 @@ class BatteryCoordinator:
         )
         extra = set(self.trade_fill_slots()) | {
             _slot_key(slot)
-            for slot in self._floor_slots(slots, now) + self._goal_slots(slots, now)
+            for slot in (
+                self._floor_slots(slots, now)
+                + self._goal_slots(slots, now)
+                + self._tomorrow_goal_slots(slots, now)
+            )
         }
         if extra:
             keys = {_slot_key(slot) for slot in chosen}
